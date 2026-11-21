@@ -1,6 +1,25 @@
 package za.munnik.tapoatv
 
 import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideIn
+import androidx.compose.animation.slideOut
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -56,19 +75,49 @@ import org.jetbrains.skia.ImageInfo
 private val BG = Color(0xFF111111)
 private val CARD = Color(0xFF202124)
 
+private val BLUE = Color(0xFF1E88E5) // the TV's focus frame
+private val RED = Color(0xFFE53935) // the TV's event frame
+
+/** Our own event icons (hub code → file), most specific code wins. Same drawings as the TV. */
+private val EVENT_ICONS = mapOf(6 to "ic_ev_person.xml", 9 to "ic_ev_pet.xml", 8 to "ic_ev_vehicle.xml",
+    2 to "ic_ev_motion.xml", 4 to "ic_ev_line.xml", 19 to "ic_ev_tamper.xml")
+
+/** A short message in the status card that goes away by itself after 2.5 s (TV: note()). */
+private class Note(val text: String, val icon: String? = null)
+
 fun main() {
     val prefs = Preferences.userRoot().node("za/munnik/tapoatv") // same idea as the TV: only the hashes are kept
     val creds = savedCreds(prefs) ?: askPassword(prefs) ?: return
     avutil.av_log_set_level(avutil.AV_LOG_ERROR) // FFmpeg is chatty about the Tapo stream's unknown sound track
     val cams = mutableStateListOf<Cam>()
     val full = mutableStateOf<Cam?>(null)
-    val status = mutableStateOf<String?>("Searching for cameras…")
+    val status = mutableStateOf<String?>("Searching for cameras…") // start-up line; a Note shows over it
+    val note = mutableStateOf<Note?>(null)
+    val focus = mutableStateOf(0) // grid tile with the blue frame
+    val wake = mutableStateOf(0) // +1 on every key / click: the blue frame shows, then fades after 5 s
     // Non-null = our own full screen: a window WITHOUT border covering that monitor. Not Compose's Fullscreen: on Windows that
     // is Java's exclusive full screen, which minimizes itself as soon as another window gets the focus.
     val fullScreen = mutableStateOf<java.awt.Rectangle?>(null)
     var awtWindow: androidx.compose.ui.awt.ComposeWindow? = null
 
-    Thread { findCameras(prefs, creds, cams, status) }.start()
+    fun open(c: Cam) { full.value = c; c.sound = true }
+    fun close(c: Cam) { full.value = null; c.sound = false }
+    fun touched() { wake.value++; cams.forEach { it.markAt.value = 0L } } // like the TV: any key = the boss took over
+
+    // An event: red frame on that camera (grid AND full screen; until 30 s after its last event or a key) + the card.
+    // shortcut: the TV also opens the camera big / shows neighbours side by side — not on the PC yet (boss asked frames + card).
+    fun onEvent(mac: String, codes: List<Int>) {
+        val norm = { s: String -> s.uppercase().filter { it.isLetterOrDigit() } }
+        val c = cams.firstOrNull { norm(it.mac) == norm(mac) } ?: return
+        val at = System.currentTimeMillis()
+        c.markAt.value = at
+        Thread { Thread.sleep(30_000); if (c.markAt.value == at) c.markAt.value = 0L }.apply { isDaemon = true }.start()
+        val icon = codes.sortedDescending().firstNotNullOfOrNull { EVENT_ICONS[it] }
+        note.value = Note((if (icon == null) "●  " else "") + "${eventWhat(codes)}  ·  ${c.name}", icon)
+        log("event ${eventWhat(codes)} on ${c.name}")
+    }
+
+    Thread { findCameras(prefs, creds, cams, status, ::onEvent) }.start()
 
     application {
         // Opens as a (maximized) window; F11 = full screen like the TV, no title bar. F11 again, or Esc in the grid = window.
@@ -83,51 +132,96 @@ fun main() {
             onKeyEvent = { e ->
                 val f = full.value
                 if (e.type != KeyEventType.KeyDown) false
-                else if (e.key == Key.F11 || (e.key == Key.Escape && f == null)) {
-                    // the monitor the window is on now (AWT units = Compose dp on desktop)
-                    fullScreen.value = if (e.key == Key.F11 && fs == null) awtWindow?.graphicsConfiguration?.bounds else null
-                    true
-                } else if (f == null) false
-                else when (e.key) {
-                    Key.Escape, Key.Backspace -> { full.value = null; f.sound = false; true }
-                    // shortcut: step 10 = the TV's guess, never calibrated on the C530WS
-                    Key.DirectionLeft -> f.move(-10, 0)
-                    Key.DirectionRight -> f.move(10, 0)
-                    Key.DirectionUp -> f.move(0, 10)
-                    Key.DirectionDown -> f.move(0, -10)
-                    else -> false
+                else {
+                    touched()
+                    if (e.key == Key.F11 || (e.key == Key.Escape && f == null)) {
+                        // the monitor the window is on now (AWT units = Compose dp on desktop)
+                        fullScreen.value = if (e.key == Key.F11 && fs == null) awtWindow?.graphicsConfiguration?.bounds else null
+                        true
+                    } else if (f == null) { // grid: arrows move the blue frame (2x2), Enter = that camera big
+                        val i = focus.value
+                        val n = cams.size
+                        when (e.key) {
+                            Key.DirectionLeft -> { if (i % 2 == 1) focus.value = i - 1; true }
+                            Key.DirectionRight -> { if (i % 2 == 0 && i + 1 < n) focus.value = i + 1; true }
+                            Key.DirectionUp -> { if (i >= 2) focus.value = i - 2; true }
+                            Key.DirectionDown -> { if (i + 2 < n) focus.value = i + 2; true }
+                            Key.Enter, Key.NumPadEnter -> { cams.getOrNull(i)?.let(::open); true }
+                            else -> false
+                        }
+                    } else when (e.key) {
+                        Key.Escape, Key.Backspace -> { close(f); true }
+                        // shortcut: step 10 = the TV's guess, never calibrated on the C530WS
+                        Key.DirectionLeft -> f.move(-10, 0)
+                        Key.DirectionRight -> f.move(10, 0)
+                        Key.DirectionUp -> f.move(0, 10)
+                        Key.DirectionDown -> f.move(0, -10)
+                        else -> false
+                    }
                 }
             },
         ) {
             awtWindow = window
+            var frameOn by remember { mutableStateOf(true) }
+            LaunchedEffect(wake.value) { frameOn = true; delay(5_000); frameOn = false } // TV: grid frame fades after 5 s
+            val frameAlpha by animateFloatAsState(if (frameOn) 1f else 0f, tween(800))
+            LaunchedEffect(note.value) { val n = note.value ?: return@LaunchedEffect; delay(2_500); if (note.value === n) note.value = null }
+
             Box(Modifier.fillMaxSize().background(BG)) {
                 val f = full.value
-                if (f != null) Tile(f, Modifier.fillMaxSize(), ContentScale.Fit) { full.value = null; f.sound = false }
+                // full screen: no blue frame; red only during an event (boss 2026-11-21, like the TV)
+                if (f != null) Tile(f, Modifier.fillMaxSize(), ContentScale.Fit, null, {}) { touched(); close(f) }
                 // The grid fills the whole screen, 2dp equal gaps. Pictures fill their tiles (Crop): on a 16:9 screen that cuts
                 // nothing; on a wider screen a strip top + bottom. Full screen (one camera) always shows the whole picture.
                 else Column(Modifier.fillMaxSize().padding(1.dp)) {
                     for (row in 0..1) Row(Modifier.weight(1f)) {
                         for (col in 0..1) {
-                            val c = cams.getOrNull(row * 2 + col)
+                            val i = row * 2 + col
+                            val c = cams.getOrNull(i)
                             val m = Modifier.weight(1f).fillMaxHeight().padding(1.dp)
-                            if (c == null) Box(m) else Tile(c, m, ContentScale.Crop) { full.value = c; c.sound = true }
+                            if (c == null) Box(m)
+                            else Tile(c, m, ContentScale.Crop, if (i == focus.value) BLUE.copy(alpha = frameAlpha) else null,
+                                { touched(); focus.value = i }) { touched(); focus.value = i; open(c) }
                         }
                     }
                 }
-                status.value?.let { s -> // the one status card, bottom-right (TV look)
-                    BasicText(s, Modifier.align(Alignment.BottomEnd).padding(24.dp)
-                        .background(CARD, RoundedCornerShape(16.dp)).padding(horizontal = 24.dp, vertical = 16.dp),
-                        style = TextStyle(color = Color.White, fontSize = 22.sp))
-                }
+                StatusCard(note.value?.let { it.text to it.icon } ?: status.value?.let { it to null }, Modifier.align(Alignment.BottomEnd))
             }
         } } // Window, key
     }
 }
 
+/** The ONE status card, bottom-right, slides in and out like the TV's (text 26sp, icon 34dp). */
 @androidx.compose.runtime.Composable
-private fun Tile(c: Cam, m: Modifier, scale: ContentScale, onDoubleClick: () -> Unit) {
-    Box(m.background(Color.Black).pointerInput(c) { detectTapGestures(onDoubleTap = { onDoubleClick() }) }) {
+private fun StatusCard(shown: Pair<String, String?>?, m: Modifier) {
+    var last by remember { mutableStateOf(shown) }
+    if (shown != null) last = shown // keep the words on the card while it slides out
+    val from = { s: IntSize -> IntOffset(s.width / 2, s.height * 2) }
+    AnimatedVisibility(shown != null, m.padding(24.dp),
+        enter = slideIn(tween(350), from) + fadeIn(tween(350)), exit = slideOut(tween(250), from) + fadeOut(tween(250))) {
+        last?.let { (text, icon) ->
+            Row(Modifier.background(CARD, RoundedCornerShape(16.dp)).padding(horizontal = 24.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    Image(painterResource(icon), null, Modifier.size(34.dp))
+                    Spacer(Modifier.width(17.dp))
+                }
+                BasicText(text, style = TextStyle(color = Color.White, fontSize = 26.sp))
+            }
+        }
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, onClick: () -> Unit, onDoubleClick: () -> Unit) {
+    val border = when {
+        c.markAt.value != 0L -> Modifier.border(4.dp, RED) // event: red, never fades
+        focusFrame != null -> Modifier.border(3.dp, focusFrame)
+        else -> Modifier
+    }
+    Box(m.background(Color.Black).pointerInput(c) { detectTapGestures(onTap = { onClick() }, onDoubleTap = { onDoubleClick() }) }) {
         c.frame.value?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = scale) }
+        Box(Modifier.fillMaxSize().then(border))
         c.error.value?.let { // like the TV: the name only comes up for an error
             BasicText("${c.name} — $it", Modifier.align(Alignment.TopEnd).padding(8.dp)
                 .background(CARD, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -137,26 +231,36 @@ private fun Tile(c: Cam, m: Modifier, scale: ContentScale, onDoubleClick: () -> 
 }
 
 /**
- * Like the TV: cameras seen before start playing AT ONCE (name remembered); the scan runs meanwhile and only adds new ones.
- * Up to 4, hub left out.
+ * Like the TV: cameras seen before start playing AT ONCE (name + MAC remembered); the scan runs meanwhile and only adds new
+ * ones. Up to 4. The hub (model "H…") is not a tile: its event list is polled every second → [onEvent].
  */
-private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>, status: MutableState<String?>) {
+private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>, status: MutableState<String?>,
+                        onEvent: (String, List<Int>) -> Unit) {
     val known = prefs.get("cams", "").split(',').filter { it.isNotBlank() }
-    SwingUtilities.invokeLater { add(cams, known.map { Cam(it, prefs.get("name_$it", it), creds) }) }
+    SwingUtilities.invokeLater { add(cams, known.map { Cam(it, prefs.get("name_$it", it), prefs.get("mac_$it", ""), creds) }) }
     if (known.isNotEmpty()) SwingUtilities.invokeLater { status.value = null }
     // First scan on Wi-Fi can find nothing (cold ARP cache vs the 400 ms connect) → once more.
     val ips = (known + Scanner.scan().ifEmpty { Scanner.scan() }).distinct().sortedBy { it.substringAfterLast('.').toInt() }
     log("scan done: ${ips.size}")
-    val found = ips.parallelStream().map { ip -> // all logins at once, not one after the other
-        TapoControl(ip, creds).info()?.takeUnless { it.optString("device_model").startsWith("H") } // H = HomeBase
-            ?.let { ip to it.optString("device_alias", ip) }
-    }.toList().filterNotNull().take(4) // shortcut: one page of 4, the TV's Dashboards for more cameras come later
-    log("logins done: ${found.size}")
+    val all = ips.parallelStream().map { ip -> TapoControl(ip, creds).let { tc -> tc.info()?.let { Triple(ip, tc, it) } } }
+        .toList().filterNotNull() // all logins at once, not one after the other
+    val isHub = { t: Triple<String, TapoControl, org.json.JSONObject> -> t.third.optString("device_model").startsWith("H") }
+    val hub = all.firstOrNull(isHub)
+    val found = all.filterNot(isHub).take(4) // shortcut: one page of 4, the TV's Dashboards for more cameras come later
+    log("logins done: ${found.size} camera(s), hub ${if (hub != null) "found" else "NOT found"}")
     prefs.put("cams", found.joinToString(",") { it.first })
-    found.forEach { (ip, name) -> prefs.put("name_$ip", name) }
+    found.forEach { (ip, _, info) -> prefs.put("name_$ip", info.optString("device_alias", ip)); prefs.put("mac_$ip", info.optString("mac")) }
     SwingUtilities.invokeLater {
-        add(cams, found.map { (ip, name) -> Cam(ip, name, creds) })
+        found.forEach { (ip, _, info) -> cams.firstOrNull { it.ip == ip }?.mac = info.optString("mac") }
+        add(cams, found.map { (ip, _, info) -> Cam(ip, info.optString("device_alias", ip), info.optString("mac"), creds) })
         status.value = if (cams.isEmpty()) "No camera found" else null
+    }
+    val events = HubEvents(hub?.second ?: return)
+    while (true) { // 1 s like the TV; the hub itself adds ~4 s
+        runCatching { events.poll() }
+            .onSuccess { hits -> if (hits.isNotEmpty()) SwingUtilities.invokeLater { hits.forEach { (mac, codes) -> onEvent(mac, codes) } } }
+            .onFailure { log("events: ${it.message}") }
+        Thread.sleep(1_000)
     }
 }
 
@@ -172,8 +276,9 @@ private fun log(s: String) = println("tapo +${System.currentTimeMillis() - t0} m
  * One camera: a decode thread (TapoStream → FFmpeg → Compose frames). On the PC always the HD stream, also in the grid
  * (boss 2026-11-21; the TV uses VGA there), so full screen is instant: it only switches [sound] on.
  */
-private class Cam(val ip: String, val name: String, private val creds: Creds) {
+private class Cam(val ip: String, val name: String, @Volatile var mac: String, private val creds: Creds) {
     val frame = mutableStateOf<ImageBitmap?>(null)
+    val markAt = mutableStateOf(0L) // ≠ 0 = event: red frame (time it was set, so an older 30 s timer can't clear a newer one)
     val error = mutableStateOf<String?>(null)
     private val control = TapoControl(ip, creds)
     @Volatile private var gen = 0

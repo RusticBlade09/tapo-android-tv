@@ -27,9 +27,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
-/** Hub event codes → words (also used by the event status card in MainActivity). */
-val EVENT_NAMES = mapOf(22 to "unknown face", 20 to "face", 19 to "camera tampering", 17 to "doorbell",
-    10 to "missed doorbell", 9 to "pet", 8 to "vehicle", 6 to "person", 4 to "line crossing", 2 to "motion")
+// EVENT_NAMES (hub event codes → words) now lives in core/HubEvents.kt, shared with the PC version.
 
 /** Our own event icons (cards in the panel + the event status card). */
 val EVENT_ICONS = mapOf(6 to R.drawable.ic_ev_person, 9 to R.drawable.ic_ev_pet, 8 to R.drawable.ic_ev_vehicle,
