@@ -71,6 +71,7 @@ import org.jetbrains.skia.ImageInfo
  * Windows version, step 3: the 2x2 grid like the TV (VGA, silent), double-click = that camera full screen in HD,
  * Esc / Backspace / double-click = back, arrow keys = PTZ. FFmpeg (packed in the app) decodes; each frame is drawn by
  * Compose, so our own cards and frames can sit over the video. Full screen plays the camera's sound (grid silent, like the TV).
+ * Full screen: Enter / click = the recordings panel (Recordings.kt), like OK on the TV.
  */
 private val BG = Color(0xFF111111)
 private val CARD = Color(0xFF202124)
@@ -100,8 +101,10 @@ fun main() {
     val fullScreen = mutableStateOf<java.awt.Rectangle?>(null)
     var awtWindow: androidx.compose.ui.awt.ComposeWindow? = null
 
+    val rec = Recordings(prefs, creds) { status.value = it } // the recordings panel + recording player (full screen)
     fun open(c: Cam) { full.value = c; c.sound = true }
-    fun close(c: Cam) { full.value = null; c.sound = false }
+    fun close(c: Cam) { rec.closeAll(); full.value = null; c.sound = false }
+    fun recordings(c: Cam) = rec.open(c.name, c.mac) { muted -> c.sound = !muted }
     fun touched() { wake.value++; cams.forEach { it.markAt.value = 0L } } // like the TV: any key = the boss took over
 
     // An event: red frame on that camera (grid AND full screen; until 30 s after its last event or a key) + the card.
@@ -117,7 +120,7 @@ fun main() {
         log("event ${eventWhat(codes)} on ${c.name}")
     }
 
-    Thread { findCameras(prefs, creds, cams, status, ::onEvent) }.start()
+    Thread { findCameras(prefs, creds, cams, status, { rec.hub = it }, ::onEvent) }.start()
 
     application {
         // Opens as a (maximized) window; F11 = full screen like the TV, no title bar. F11 again, or Esc in the grid = window.
@@ -149,7 +152,10 @@ fun main() {
                             Key.Enter, Key.NumPadEnter -> { cams.getOrNull(i)?.let(::open); true }
                             else -> false
                         }
-                    } else when (e.key) {
+                    } else if (rec.isOpen) rec.panelKey(e.key)
+                    else if (rec.playing.value != null) rec.clipKey(e.key)
+                    else when (e.key) {
+                        Key.Enter, Key.NumPadEnter -> { recordings(f); true } // TV: OK in full screen
                         Key.Escape, Key.Backspace -> { close(f); true }
                         // shortcut: step 10 = the TV's guess, never calibrated on the C530WS
                         Key.DirectionLeft -> f.move(-10, 0)
@@ -170,7 +176,18 @@ fun main() {
             Box(Modifier.fillMaxSize().background(BG)) {
                 val f = full.value
                 // full screen: no blue frame; red only during an event (boss 2026-11-21, like the TV)
-                if (f != null) Tile(f, Modifier.fillMaxSize(), ContentScale.Fit, null, {}) { touched(); close(f) }
+                // click = recordings panel open / shut (or pause a recording); double-click = back (recording → live → grid)
+                if (f != null) Tile(f, Modifier.fillMaxSize(), ContentScale.Fit, null, {
+                    touched()
+                    val p = rec.playing.value
+                    when { rec.isOpen -> rec.close(); p != null -> { p.poke(); p.pauseOrReplay() }; else -> recordings(f) }
+                }) { touched(); if (rec.playing.value != null) rec.stop() else close(f) }
+                val p = rec.playing.value
+                if (f != null && p != null && p.revealed.value) { // a recording covers the live picture
+                    Box(Modifier.fillMaxSize().background(Color.Black)) { p.frame.value?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } }
+                    RecordingBar(p, Modifier.align(Alignment.BottomCenter))
+                }
+                if (f != null) RecordingsPanel(rec, Modifier.align(Alignment.CenterEnd))
                 // The grid fills the whole screen, 2dp equal gaps. Pictures fill their tiles (Crop): on a 16:9 screen that cuts
                 // nothing; on a wider screen a strip top + bottom. Full screen (one camera) always shows the whole picture.
                 else Column(Modifier.fillMaxSize().padding(1.dp)) {
@@ -235,12 +252,13 @@ private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, o
  * ones. Up to 4. The hub (model "H…") is not a tile: its event list is polled every second → [onEvent].
  */
 private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>, status: MutableState<String?>,
-                        onEvent: (String, List<Int>) -> Unit) {
+                        onHub: (Hub) -> Unit, onEvent: (String, List<Int>) -> Unit) {
     val known = prefs.get("cams", "").split(',').filter { it.isNotBlank() }
     SwingUtilities.invokeLater { add(cams, known.map { Cam(it, prefs.get("name_$it", it), prefs.get("mac_$it", ""), creds) }) }
     if (known.isNotEmpty()) SwingUtilities.invokeLater { status.value = null }
     // First scan on Wi-Fi can find nothing (cold ARP cache vs the 400 ms connect) → once more.
-    val ips = (known + Scanner.scan().ifEmpty { Scanner.scan() }).distinct().sortedBy { it.substringAfterLast('.').toInt() }
+    val savedHub = listOfNotNull(prefs.get("hub", null)) // remembered: a scan can miss it (Wi-Fi), the panel needs it
+    val ips = (known + savedHub + Scanner.scan().ifEmpty { Scanner.scan() }).distinct().sortedBy { it.substringAfterLast('.').toInt() }
     log("scan done: ${ips.size}")
     val all = ips.parallelStream().map { ip -> TapoControl(ip, creds).let { tc -> tc.info()?.let { Triple(ip, tc, it) } } }
         .toList().filterNotNull() // all logins at once, not one after the other
@@ -255,7 +273,17 @@ private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>
         add(cams, found.map { (ip, _, info) -> Cam(ip, info.optString("device_alias", ip), info.optString("mac"), creds) })
         status.value = if (cams.isEmpty()) "No camera found" else null
     }
-    val events = HubEvents(hub?.second ?: return)
+    var h = hub?.let { it.first to it.second }
+    while (h == null) { // HomeBase off or missed: look again every minute (saved IP, else a new scan), no restart needed
+        Thread.sleep(60_000)
+        h = (savedHub.ifEmpty { Scanner.scan() - found.map { it.first }.toSet() }).firstNotNullOfOrNull { ip ->
+            TapoControl(ip, creds).let { tc -> tc.info()?.takeIf { it.optString("device_model").startsWith("H") }?.let { ip to tc } }
+        }
+        if (h != null) log("hub found later")
+    }
+    prefs.put("hub", h.first)
+    onHub(Hub(h.first, h.second))
+    val events = HubEvents(h.second)
     while (true) { // 1 s like the TV; the hub itself adds ~4 s
         runCatching { events.poll() }
             .onSuccess { hits -> if (hits.isNotEmpty()) SwingUtilities.invokeLater { hits.forEach { (mac, codes) -> onEvent(mac, codes) } } }
@@ -270,7 +298,7 @@ private fun add(cams: MutableList<Cam>, new: List<Cam>) {
 }
 
 private val t0 = System.currentTimeMillis()
-private fun log(s: String) = println("tapo +${System.currentTimeMillis() - t0} ms: $s")
+internal fun log(s: String) = println("tapo +${System.currentTimeMillis() - t0} ms: $s")
 
 /**
  * One camera: a decode thread (TapoStream → FFmpeg → Compose frames). On the PC always the HD stream, also in the grid
@@ -324,11 +352,7 @@ private class Cam(val ip: String, val name: String, @Volatile var mac: String, p
                     var first = true
                     while (alive()) {
                         val f = g.grabImage() ?: throw java.io.IOException("stream ended")
-                        val bytes = ByteArray(f.imageStride * f.imageHeight)
-                        (f.image[0] as ByteBuffer).duplicate().apply { rewind() }.let { it.get(bytes, 0, minOf(bytes.size, it.remaining())) }
-                        frame.value = Bitmap().apply {
-                            installPixels(ImageInfo(f.imageWidth, f.imageHeight, ColorType.BGRA_8888, ColorAlphaType.OPAQUE), bytes, f.imageStride)
-                        }.asComposeImageBitmap()
+                        frame.value = f.toImage()
                         error.value = null
                         if (first) { first = false; log("$name first frame ${f.imageWidth}x${f.imageHeight}") }
                     }
@@ -345,6 +369,15 @@ private class Cam(val ip: String, val name: String, @Volatile var mac: String, p
     }
 
     fun release() { gen++ }
+}
+
+/** An FFmpeg BGRA frame → a Compose picture (copied: FFmpeg reuses its buffer for the next frame). */
+internal fun org.bytedeco.javacv.Frame.toImage(): ImageBitmap {
+    val bytes = ByteArray(imageStride * imageHeight)
+    (image[0] as ByteBuffer).duplicate().apply { rewind() }.let { it.get(bytes, 0, minOf(bytes.size, it.remaining())) }
+    return Bitmap().apply {
+        installPixels(ImageInfo(imageWidth, imageHeight, ColorType.BGRA_8888, ColorAlphaType.OPAQUE), bytes, imageStride)
+    }.asComposeImageBitmap()
 }
 
 private fun savedCreds(p: Preferences): Creds? {

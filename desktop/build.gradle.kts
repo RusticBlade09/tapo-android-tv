@@ -25,7 +25,9 @@ compose.desktop {
 dependencies {
     implementation(project(":core"))
     implementation(compose.desktop.currentOs)
-    implementation("org.json:json:20240303")
+    // Android's own org.json (same code the TV runs): the H500's detection list repeats the key "alarm_type", which Android
+    // accepts (last one wins) but org.json:json rejects ("Duplicate key") — that broke event icons + red frames on the PC.
+    implementation("com.vaadin.external.google:android-json:0.0.20131108.vaadin1")
     // Only FFmpegFrameGrabber is used: javacv without its OpenCV/camera extras, FFmpeg natives for 64-bit Windows only.
     implementation("org.bytedeco:javacv:1.5.10") { isTransitive = false }
     implementation("org.bytedeco:javacpp:1.5.10")
