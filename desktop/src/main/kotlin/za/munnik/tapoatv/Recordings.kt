@@ -239,9 +239,14 @@ class Recordings(private val prefs: Preferences, private val creds: Creds, priva
                 TapoStream(ip, creds, true, c).use { s ->
                     s.connect()
                     val b = ByteArray(64 shl 10)
-                    while (!data.cancelled) { val n = s.read(b, 0, b.size); if (n < 0) break; data.add(b, n) }
+                    var total = 0L
+                    while (!data.cancelled) { val n = s.read(b, 0, b.size); if (n < 0) break; data.add(b, n); total += n }
+                    // the hub can end a download without any video (busy / refused): say what it answered instead of FFmpeg's riddle
+                    if (total == 0L && !data.cancelled) throw IOException("the HomeBase sent no video (${s.note.ifEmpty { "no answer" }})")
                 }
-            }.let { data.finish(it.exceptionOrNull()) }
+            }.let { r -> // the H500's video port goes quiet for minutes after a download was cut off (README gotcha)
+                data.finish(r.exceptionOrNull()?.let { e -> if (e.message?.contains("no reply") == true) IOException("the HomeBase is not answering — try again in a few minutes") else e })
+            }
         }
         val p = ClipPlayer(c, camName, data)
         playing.value = p
@@ -312,6 +317,7 @@ class ClipData {
     }
 
     fun finish(e: Throwable?) = lock.withLock { error = e; done = true; more.signalAll() }
+    fun failure(): Throwable? = lock.withLock { error }
 
     /** A fresh read from the start (each play / replay has its own). */
     fun reader(): InputStream = object : InputStream() {
@@ -367,11 +373,21 @@ class ClipPlayer(val clip: Clip, val camName: String, private val data: ClipData
 
     private fun decode(my: Int) {
         try {
-            FFmpegFrameGrabber(data.reader(), 0).apply {
+            fun grabber(quick: Boolean) = FFmpegFrameGrabber(data.reader(), 0).apply {
                 format = "mpegts"; pixelFormat = avutil.AV_PIX_FMT_BGRA
-                setOption("analyzeduration", "0"); setOption("probesize", "32") // same reason as live: the 0x90 sound track
-            }.use { g ->
-                g.startUnsafe()
+                // Quick start, same reason as live (the 0x90 sound track). Sometimes FFmpeg then finds NO stream in its first
+                // bytes ("Did not find a video or audio stream", boss saw it 2026-11-22) → the clip is in memory anyway, so a
+                // second try reads from the start with a normal look (up to 1 MB; a few seconds more while it downloads).
+                if (quick) { setOption("analyzeduration", "0"); setOption("probesize", "32") }
+                else { setOption("analyzeduration", "2000000"); setOption("probesize", "1000000") }
+            }
+            val quick = grabber(true)
+            val started = try { quick.startUnsafe(); quick } catch (e: Exception) {
+                log("clip quick start failed (${e.message?.take(60)}) → normal start")
+                quick.close()
+                grabber(false).also { it.startUnsafe() }
+            }
+            started.use { g ->
                 var prevTs = Long.MIN_VALUE
                 var at = 0L // µs into the clip
                 var n = 0
@@ -394,7 +410,7 @@ class ClipPlayer(val clip: Clip, val camName: String, private val data: ClipData
             }
             if (run == my) { ended.value = true; poke() }
         } catch (e: Exception) {
-            if (run == my) { log("recording: $e"); error.value = "Recording failed: ${e.message}"; revealed.value = true; barShown.value = true }
+            if (run == my) { log("recording: $e"); error.value = "Recording failed: ${(data.failure() ?: e).message}"; revealed.value = true; barShown.value = true }
         }
     }
 }

@@ -37,6 +37,9 @@ class TapoStream(
             return false
         }
     }
+    /** A recording download: the hub's last non-video message (shows why it sent nothing, if it did). */
+    var note = ""
+        private set
     private var session = ""
     private var ended = false
     private var sock = Socket()
@@ -102,6 +105,7 @@ class TapoStream(
                 if (clip != null && seq != null && seq % 25 == 0) ack(seq) // the hub pauses without acks
                 return true
             }
+            if (clip != null && data.isNotEmpty()) note = String(data).take(200)
             if (clip != null && String(data).contains("\"finished\"")) ended = true
         }
         return false
