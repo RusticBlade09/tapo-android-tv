@@ -275,21 +275,38 @@ private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>
         add(cams, found.map { (ip, _, info) -> Cam(ip, info.optString("device_alias", ip), info.optString("mac"), creds) })
         status.value = if (cams.isEmpty()) "No camera found" else null
     }
+    val camIps = found.map { it.first }.toSet()
+    fun findHub(ips: List<String>) = ips.firstNotNullOfOrNull { ip ->
+        TapoControl(ip, creds).let { tc -> tc.info()?.takeIf { it.optString("device_model").startsWith("H") }?.let { ip to tc } }
+    }
     var h = hub?.let { it.first to it.second }
     while (h == null) { // HomeBase off or missed: look again every minute (saved IP, else a new scan), no restart needed
         Thread.sleep(60_000)
-        h = (savedHub.ifEmpty { Scanner.scan() - found.map { it.first }.toSet() }).firstNotNullOfOrNull { ip ->
-            TapoControl(ip, creds).let { tc -> tc.info()?.takeIf { it.optString("device_model").startsWith("H") }?.let { ip to tc } }
-        }
+        h = findHub(savedHub.ifEmpty { Scanner.scan() - camIps })
         if (h != null) log("hub found later")
     }
     prefs.put("hub", h.first)
     onHub(Hub(h.first, h.second))
-    val events = HubEvents(h.second)
+    var events = HubEvents(h.second)
+    var fails = 0
     while (true) { // 1 s like the TV; the hub itself adds ~4 s
-        runCatching { events.poll() }
-            .onSuccess { hits -> if (hits.isNotEmpty()) SwingUtilities.invokeLater { hits.forEach { (mac, codes) -> onEvent(mac, codes) } } }
-            .onFailure { log("events: ${it.message}") }
+        // The HomeBase changes its IP now and then (seen 2026-11-22: .215 → .216 → .217): 5 failed polls in a row = look for it again.
+        if (fails >= 5) {
+            fails = 0
+            findHub(Scanner.scan() - camIps)?.let { n ->
+                log("hub moved to ${n.first}")
+                prefs.put("hub", n.first)
+                onHub(Hub(n.first, n.second))
+                events = HubEvents(n.second)
+            }
+        }
+        val t = System.currentTimeMillis()
+        runCatching { events.poll() }.also { r ->
+            val ms = System.currentTimeMillis() - t
+            if (ms > 1_500 || r.getOrNull()?.isNotEmpty() == true) log("event poll ${ms} ms, hits ${r.getOrNull()}")
+        }
+            .onSuccess { hits -> fails = 0; if (hits.isNotEmpty()) SwingUtilities.invokeLater { hits.forEach { (mac, codes) -> onEvent(mac, codes) } } }
+            .onFailure { fails++; log("events: ${it.message}") }
         Thread.sleep(1_000)
     }
 }
@@ -323,10 +340,12 @@ private class Cam(val ip: String, val name: String, @Volatile var mac: String, p
                     decode { my == gen }
                 } catch (e: Exception) {
                     if (my != gen) break
-                    log("$name: ${e.message} → retry in 30 s")
+                    // a refused password waits (the camera locks us out after a few); anything else (FFmpeg found no stream
+                    // in its first bytes, a Wi-Fi hiccup) tries again at once — 30 s of frozen picture was too long (chat 8)
+                    val wait = if (e.message?.contains("password refused") == true) 30 else 2
+                    log("$name: ${e.message} → retry in $wait s")
                     error.value = "no picture, retrying…"
-                    // shortcut: retries every 30 s, also for a refused password; the TV waits 10 min then (camera lockout)
-                    repeat(30) { if (my == gen) Thread.sleep(1000) }
+                    repeat(wait) { if (my == gen) Thread.sleep(1000) }
                 }
             }
         }.apply { isDaemon = true }.start()
@@ -351,10 +370,17 @@ private class Cam(val ip: String, val name: String, @Volatile var mac: String, p
                     log("$name connected")
                     g.startUnsafe() // start() holds one lock for ALL grabbers → cameras would come up one after the other
                     log("$name probe done ${g.imageWidth}x${g.imageHeight} ${g.frameRate} fps")
+                    val q = java.util.concurrent.LinkedBlockingDeque<Pair<ImageBitmap, Long>>()
+                    Thread { show(q, alive) }.apply { isDaemon = true }.start()
                     var first = true
+                    var n = 0; var maxGap = 0L; var prev = System.nanoTime(); var since = prev; var slow = 0
                     while (alive()) {
                         val f = g.grabImage() ?: throw java.io.IOException("stream ended")
-                        frame.value = f.toImage()
+                        val now = System.nanoTime() // shortcut: timing log while we hunt the choppy picture (chat 8)
+                        val gap = (now - prev) / 1_000_000; prev = now; n++; maxGap = maxOf(maxGap, gap); if (gap > 80) slow++
+                        if (now - since > 10_000_000_000) { log("$name ${n / 10} fps, max gap $maxGap ms, $slow gaps > 80 ms"); n = 0; maxGap = 0; slow = 0; since = now }
+                        if (q.size > 25) q.pollFirst() // more than 1 s behind: drop the oldest, live must stay live
+                        q.offer(f.toImage() to f.timestamp)
                         error.value = null
                         if (first) { first = false; log("$name first frame ${f.imageWidth}x${f.imageHeight}") }
                     }
@@ -364,6 +390,34 @@ private class Cam(val ip: String, val name: String, @Volatile var mac: String, p
             speaker?.close()
         }
     }
+
+    /**
+     * Shows the decoded frames at an even pace (their own time stamps), with ~6 frames (~¼ s) in hand. Wi-Fi delivers them in clumps
+     * (gaps up to 124 ms on CAMERA 2, 300–500 ms on CAMERA 1, measured chat 8); showing each one the moment it was decoded made the picture choppy.
+     */
+    private fun show(q: java.util.concurrent.LinkedBlockingDeque<Pair<ImageBitmap, Long>>, alive: () -> Boolean) {
+        var prevTs = -1L
+        var due = System.nanoTime()
+        while (alive()) {
+            if (q.isEmpty()) { // ran dry: wait until 6 frames (~¼ s) are in hand (max 600 ms), then go on smoothly from now
+                val t = System.nanoTime()
+                while (alive() && q.size < 6 && System.nanoTime() - t < 600_000_000) Thread.sleep(5)
+                due = System.nanoTime()
+            }
+            val (img, ts) = q.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+            var step = if (prevTs < 0) 0L else ((ts - prevTs) * 1000).let { if (it in 10_000_000..200_000_000) it else 40_000_000L }
+            if (q.size > 10) step = step * 3 / 4 // fallen behind: catch up a little so live stays live
+            prevTs = ts
+            due += step
+            val wait = due - System.nanoTime()
+            if (wait > 0) Thread.sleep(wait / 1_000_000, (wait % 1_000_000).toInt()) else if (wait < -200_000_000) due = System.nanoTime()
+            frame.value = img
+            val now = System.nanoTime() // shortcut: timing log (chat 8) — remove once the boss says it's smooth
+            val gap = (now - shownAt) / 1_000_000; shownAt = now; shown++; if (gap > 60) late++
+            if (now - shownSince > 10_000_000_000) { log("$name SHOWN ${shown / 10} fps, $late gaps > 60 ms"); shown = 0; late = 0; shownSince = now }
+        }
+    }
+    private var shownAt = 0L; private var shown = 0; private var late = 0; private var shownSince = System.nanoTime()
 
     fun move(x: Int, y: Int): Boolean {
         Thread { runCatching { control.move(x, y) }.onFailure { e -> error.value = "PTZ: ${e.message}" } }.start()

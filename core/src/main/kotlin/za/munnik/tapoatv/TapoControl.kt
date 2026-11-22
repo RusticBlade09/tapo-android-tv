@@ -116,7 +116,7 @@ class TapoControl(private val host: String, private val creds: Creds) {
 
     @Synchronized
     fun call(method: String, params: JSONObject): JSONObject {
-        repeat(2) { attempt ->
+        repeat(3) { attempt -> // 3: another app on the same account (TV + PC) can log in between our login and our call
             if (stok == null) login()
             val inner = JSONObject().put("method", "multipleRequest").put("params", JSONObject()
                 .put("requests", JSONArray().put(JSONObject().put("method", method).put("params", params))))
