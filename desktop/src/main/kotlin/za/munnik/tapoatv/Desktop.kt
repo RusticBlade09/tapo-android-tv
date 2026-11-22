@@ -237,7 +237,9 @@ private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, o
         else -> Modifier
     }
     Box(m.background(Color.Black).pointerInput(c) { detectTapGestures(onTap = { onClick() }, onDoubleTap = { onDoubleClick() }) }) {
-        c.frame.value?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = scale) }
+        // Crop cuts only the BOTTOM: in a window the title bar makes tiles wider than 16:9, and a centred crop cut off the
+        // camera's date stamp at the top (boss 2026-11-22: "skuif die feeds af om te compensate vir die balk").
+        c.frame.value?.let { Image(it, null, Modifier.fillMaxSize(), if (scale == ContentScale.Crop) Alignment.TopCenter else Alignment.Center, scale) }
         Box(Modifier.fillMaxSize().then(border))
         c.error.value?.let { // like the TV: the name only comes up for an error
             BasicText("${c.name} — $it", Modifier.align(Alignment.TopEnd).padding(8.dp)
