@@ -144,7 +144,7 @@ class Recordings(private val prefs: Preferences, private val creds: Creds, priva
                 val e = entry(h)
                 val dev = e.getString("device_id")
                 val mac = e.optString("mac")
-                val watched = prefs.getLong("watched_$dev", 0)
+                val watched = watchedStart(dev)
                 val d = if (remember && watched > 0) dayOf(watched) else asked
                 val from = d.atStartOfDay(ZONE).toEpochSecond()
                 val to = minOf(from + 86_399, System.currentTimeMillis() / 1000)
@@ -230,6 +230,7 @@ class Recordings(private val prefs: Preferences, private val creds: Creds, priva
     fun play(c: Clip) {
         val ip = hub?.ip ?: return
         prefs.putLong("watched_${c.devId}", c.start)
+        prefs.putLong("watched_at_${c.devId}", System.currentTimeMillis())
         close()
         stop()
         val data = ClipData()
@@ -271,7 +272,10 @@ class Recordings(private val prefs: Preferences, private val creds: Creds, priva
         return true
     }
 
-    fun watched(c: Clip) = prefs.getLong("watched_${c.devId}", 0) == c.start
+    fun watched(c: Clip) = watchedStart(c.devId) == c.start
+
+    /** The last-watched clip's start, forgotten 10 min after it was watched (core stillWatched; same rule as the TV). */
+    private fun watchedStart(dev: String) = if (stillWatched(prefs.getLong("watched_at_$dev", 0))) prefs.getLong("watched_$dev", 0) else 0L
 
     private fun dayOf(unix: Long): LocalDate = Instant.ofEpochSecond(unix).atZone(ZONE).toLocalDate()
 }

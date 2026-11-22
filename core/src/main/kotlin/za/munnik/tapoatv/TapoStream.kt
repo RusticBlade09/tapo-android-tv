@@ -11,6 +11,10 @@ import java.util.UUID
 /** Saved password hashes — the raw Tapo password is never stored. */
 data class Creds(val md5u: String, val sha256u: String)
 
+/** "Last watched" is forgotten 10 minutes after it was set (boss 2026-11-22: TV, phone and PC alike). */
+const val WATCHED_FOR_MS = 10 * 60_000L
+fun stillWatched(setAt: Long, now: Long = System.currentTimeMillis()) = now - setAt in 0 until WATCHED_FOR_MS
+
 /** One recording on the H500 hub (unix seconds). */
 data class Clip(val devId: String, val mac: String, val start: Long, val end: Long)
 

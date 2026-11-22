@@ -243,7 +243,7 @@ class RecordingsPanel(
                 val dev = e.getString("device_id")
                 val mac = e.optString("mac")
                 // the hub device id is only known now, so the remembered day is picked here
-                val watched = prefs.getLong("watched_$dev", 0)
+                val watched = watchedStart(dev)
                 val d = if (remember && watched > 0) dayOf(watched) else asked
                 val from = d.timeInMillis / 1000
                 val to = minOf(from + 86_399, System.currentTimeMillis() / 1000)
@@ -277,7 +277,9 @@ class RecordingsPanel(
         } ?: throw IOException("this camera does not record to the HomeBase")
     }
 
-    // "Last watched" badge: one clip per camera, kept across restarts (prefs watched_<hub device id> = clip start)
+    // "Last watched" badge: one clip per camera, kept across restarts (prefs watched_<hub device id> = clip start), but only for
+    // 10 minutes (watched_at_<dev> = when; core stillWatched) — after that the panel opens on today again, no badge.
+    private fun watchedStart(dev: String) = if (stillWatched(prefs.getLong("watched_at_$dev", 0))) prefs.getLong("watched_$dev", 0) else 0L
     private val prefs = act.getSharedPreferences("tapo", Activity.MODE_PRIVATE)
 
     // Sort order of the cards, remembered (prefs sort_oldest)
@@ -293,7 +295,7 @@ class RecordingsPanel(
 
     /** Play a clip (marks it last watched); waits for a running thumbnail, so the hub is free. */
     private fun play(clip: Clip) {
-        prefs.edit().putLong("watched_${clip.devId}", clip.start).apply()
+        prefs.edit().putLong("watched_${clip.devId}", clip.start).putLong("watched_at_${clip.devId}", System.currentTimeMillis()).apply()
         close()
         media.execute { main.post { onPlay(clip) } }
     }
@@ -359,7 +361,7 @@ class RecordingsPanel(
             }
             row.visibility = if (row.childCount == 0) View.GONE else View.VISIBLE
             v.findViewById<View>(R.id.watched).visibility =
-                if (prefs.getLong("watched_${it.clip.devId}", 0) == it.clip.start) View.VISIBLE else View.GONE
+                if (watchedStart(it.clip.devId) == it.clip.start) View.VISIBLE else View.GONE
             val key = "${it.clip.devId}-${it.clip.start}"
             v.findViewById<ImageView>(R.id.thumb).setImageBitmap(thumbs[key])
             if (!thumbs.containsKey(key) && pending.add(key)) loadThumb(it.clip, key, gen) // only rows on screen ask
