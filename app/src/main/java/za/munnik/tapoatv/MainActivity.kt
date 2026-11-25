@@ -36,6 +36,9 @@ import java.util.concurrent.Executors
 
 /** 2x2 grid of cameras. OK = full screen (HD + PTZ on the arrows), Back = grid. MENU = new password / rescan. */
 @OptIn(UnstableApi::class)
+/** Settings shared with the other devices (started once the password hash is known). */
+var sync: SettingsSync? = null
+
 class MainActivity : Activity() {
     private class Cam(val ip: String, val tile: FrameLayout, val view: PlayerView, val label: TextView) {
         var player: ExoPlayer? = null
@@ -94,7 +97,28 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("tapo", MODE_PRIVATE)
         val md5 = prefs.getString("md5u", null)
         val sha = prefs.getString("sha256u", null)
-        if (md5 == null || sha == null) askPassword() else { creds = Creds(md5, sha); findCameras() }
+        if (md5 == null || sha == null) askPassword() else { creds = Creds(md5, sha); startSync(creds!!); findCameras() }
+    }
+
+    /** Settings shared with the PC over the home network (core SettingsSync): neighbours, sort order, last watched. */
+    private fun startSync(c: Creds) {
+        if (sync != null) return
+        val prefs = getSharedPreferences("tapo", MODE_PRIVATE)
+        // some Wi-Fi chips drop broadcasts in power save without this lock
+        runCatching { (applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager).createMulticastLock("sync").apply { setReferenceCounted(false); acquire() } }
+        sync = SettingsSync(c.sha256u, { prefs.getString("sync", "") ?: "" }, { prefs.edit().putString("sync", it).apply() }) { k, v ->
+            val e = prefs.edit()
+            when {
+                k == "sort_oldest" -> e.putBoolean(k, v == "true")
+                k.startsWith("watched_") -> e.putLong(k, v.toLongOrNull() ?: 0L)
+                else -> e.putStringSet(k, v.split(',').filter { it.isNotBlank() }.toSet()) // near_<ip>
+            }
+            e.apply()
+            android.util.Log.d("sync", "from another device: $k = $v")
+        }.apply {
+            prefs.all.forEach { (k, v) -> seed(k, if (v is Set<*>) v.joinToString(",") else v.toString()) }
+            start()
+        }
     }
 
     private fun askPassword() {
@@ -109,6 +133,7 @@ class MainActivity : Activity() {
                 val c = Creds(TapoCrypto.md5u(pw), TapoCrypto.sha256u(pw))
                 getSharedPreferences("tapo", MODE_PRIVATE).edit().putString("md5u", c.md5u).putString("sha256u", c.sha256u).apply()
                 creds = c
+                startSync(c)
                 findCameras()
             }
             .show()
@@ -589,8 +614,10 @@ class MainActivity : Activity() {
                     val theirs = HashSet(neighbours(ip)) // never change the set prefs handed out
                     if (checked[i]) { mine += ip; theirs += cam.ip } else theirs -= cam.ip
                     edit.putStringSet("near_$ip", theirs)
+                    sync?.changed("near_$ip", theirs.joinToString(","))
                 }
                 edit.putStringSet("near_${cam.ip}", mine).apply()
+                sync?.changed("near_${cam.ip}", mine.joinToString(","))
                 note(if (mine.isEmpty()) "No neighbours" else "✓  Neighbours saved")
             }
             .setNegativeButton("Cancel", null)

@@ -205,7 +205,11 @@ class Dock(
         side.list("Cameras next to ${c.name}", listOf("Enter" to "tick / untick", "Esc" to "done"), rows(), { side.shown.value = false }) { i ->
             val o = others.getOrNull(i) ?: return@list
             val on = o.ip !in near(c.ip)
-            for ((a, b) in listOf(c.ip to o.ip, o.ip to c.ip)) prefs.put("near_$a", (if (on) near(a) + b else near(a) - b).joinToString(","))
+            for ((a, b) in listOf(c.ip to o.ip, o.ip to c.ip)) {
+                val v = (if (on) near(a) + b else near(a) - b).joinToString(",")
+                prefs.put("near_$a", v)
+                sync?.changed("near_$a", v) // the TV (and later the phone) take it over
+            }
             val keep = side.sel.value
             side.rows.value = rows(); side.sel.value = keep
         }

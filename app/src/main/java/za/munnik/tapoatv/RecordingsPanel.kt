@@ -111,6 +111,8 @@ class RecordingsPanel(
         this.camName = camName
         this.camMac = camMac
         day = today()
+        oldestFirst = prefs.getBoolean("sort_oldest", false) // the PC may have changed it (SettingsSync)
+        sortLabel()
         opening = true
         openedAt = SystemClock.uptimeMillis()
         onBusy(true)
@@ -288,6 +290,7 @@ class RecordingsPanel(
     private fun flipSort() {
         oldestFirst = !oldestFirst
         prefs.edit().putBoolean("sort_oldest", oldestFirst).apply()
+        sync?.changed("sort_oldest", oldestFirst.toString())
         sortLabel()
         items = items.reversed()
         adapter.notifyDataSetChanged()
@@ -295,7 +298,10 @@ class RecordingsPanel(
 
     /** Play a clip (marks it last watched); waits for a running thumbnail, so the hub is free. */
     private fun play(clip: Clip) {
-        prefs.edit().putLong("watched_${clip.devId}", clip.start).putLong("watched_at_${clip.devId}", System.currentTimeMillis()).apply()
+        val now = System.currentTimeMillis()
+        prefs.edit().putLong("watched_${clip.devId}", clip.start).putLong("watched_at_${clip.devId}", now).apply()
+        sync?.changed("watched_${clip.devId}", clip.start.toString())
+        sync?.changed("watched_at_${clip.devId}", now.toString())
         close()
         media.execute { main.post { onPlay(clip) } }
     }

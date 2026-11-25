@@ -8,4 +8,5 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 dependencies {
     compileOnly("org.json:json:20240303") // Android ships org.json itself; the desktop app adds this jar
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.vaadin.external.google:android-json:0.0.20131108.vaadin1") // = Android's org.json (SettingsSyncTest)
 }

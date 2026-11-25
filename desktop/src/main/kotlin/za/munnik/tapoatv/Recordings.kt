@@ -188,6 +188,7 @@ class Recordings(private val prefs: Preferences, private val creds: Creds, priva
     fun flipSort() {
         oldestFirst.value = !oldestFirst.value
         prefs.putBoolean("sort_oldest", oldestFirst.value)
+        sync?.changed("sort_oldest", oldestFirst.value.toString())
         items.value = items.value.reversed()
         if (sel.value >= 0) sel.value = items.value.size - 1 - sel.value
     }
@@ -231,6 +232,8 @@ class Recordings(private val prefs: Preferences, private val creds: Creds, priva
         val ip = hub?.ip ?: return
         prefs.putLong("watched_${c.devId}", c.start)
         prefs.putLong("watched_at_${c.devId}", System.currentTimeMillis())
+        sync?.changed("watched_${c.devId}", c.start.toString())
+        sync?.changed("watched_at_${c.devId}", prefs.getLong("watched_at_${c.devId}", 0).toString())
         close()
         stop()
         val data = ClipData()

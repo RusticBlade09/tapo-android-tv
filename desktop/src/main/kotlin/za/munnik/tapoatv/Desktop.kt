@@ -112,6 +112,15 @@ fun main() {
     var awtWindow: androidx.compose.ui.awt.ComposeWindow? = null
 
     val rec = Recordings(prefs, creds) { status.value = it } // the recordings panel + recording player (full screen)
+    // Settings shared with the TV over the home network (core SettingsSync): neighbours, sort order, last watched.
+    sync = SettingsSync(creds.sha256u, { prefs.get("sync", "") }, { prefs.put("sync", it) }) { k, v ->
+        when {
+            k == "sort_oldest" -> { prefs.putBoolean(k, v == "true"); SwingUtilities.invokeLater { rec.oldestFirst.value = v == "true" } }
+            k.startsWith("watched_") -> prefs.putLong(k, v.toLongOrNull() ?: 0L)
+            else -> prefs.put(k, v)
+        }
+        log("setting from another device: $k = $v")
+    }.apply { prefs.keys().forEach { k -> seed(k, prefs.get(k, "")) }; start() }
     // the dock on a big camera (hold Enter / right-click): screenshot, record, mic, neighbours, positions, saved — Dock.kt
     val dock = Dock(prefs, { status.value = it }, { note.value = Note(it) }, { cams.toList() }) { file, clip, cam ->
         full.value?.let { c -> rec.playFile(file, clip, cam) { muted -> c.sound = !muted } }
@@ -397,6 +406,9 @@ private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>
 private fun add(cams: MutableList<Cam>, new: List<Cam>) {
     new.filter { n -> cams.none { it.ip == n.ip } }.take(4 - cams.size).forEach { cams += it; it.play() }
 }
+
+/** Settings shared with the other devices (set in main). */
+internal var sync: SettingsSync? = null
 
 private val t0 = System.currentTimeMillis()
 internal fun log(s: String) = println("tapo +${System.currentTimeMillis() - t0} ms: $s")
