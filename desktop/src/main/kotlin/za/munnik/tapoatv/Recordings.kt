@@ -528,11 +528,11 @@ private fun mmss(ms: Long) = "%d:%02d".format(ms / 60_000, ms / 1000 % 60)
 
 /** Key-cap hints like the TV's: [Enter] play  [Esc] close. */
 @Composable
-fun Hints(vararg h: Pair<String, String>) {
+fun Hints(vararg h: Pair<String, String>, size: Int = 20) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         h.forEach { (k, what) ->
-            BasicText(k, Modifier.background(KEYCAP, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 1.dp), TextStyle(Color.White, 20.sp))
-            BasicText(" $what   ", style = TextStyle(GREY, 20.sp))
+            BasicText(k, Modifier.background(KEYCAP, RoundedCornerShape(6.dp)).padding(horizontal = (size / 2.5).dp, vertical = 1.dp), TextStyle(Color.White, size.sp))
+            BasicText(" $what   ", style = TextStyle(GREY, size.sp))
         }
     }
 }

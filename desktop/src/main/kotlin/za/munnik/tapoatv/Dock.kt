@@ -365,7 +365,7 @@ fun DockBar(d: Dock, c: Cam, m: Modifier) {
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Hints("◀ ▶" to "choose", "Enter" to "do it", "Esc" to "close")
+            Hints("◀ ▶" to "choose", "Enter" to "do it", "Esc" to "close", size = 15) // in step with the smaller PC buttons
         }
     }
 }
