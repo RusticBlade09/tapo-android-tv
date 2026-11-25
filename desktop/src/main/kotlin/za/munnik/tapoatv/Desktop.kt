@@ -305,8 +305,16 @@ private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>
             val ms = System.currentTimeMillis() - t
             if (ms > 1_500 || r.getOrNull()?.isNotEmpty() == true) log("event poll ${ms} ms, hits ${r.getOrNull()}")
         }
-            .onSuccess { hits -> fails = 0; if (hits.isNotEmpty()) SwingUtilities.invokeLater { hits.forEach { (mac, codes) -> onEvent(mac, codes) } } }
-            .onFailure { fails++; log("events: ${it.message}") }
+            .onSuccess { hits ->
+                fails = 0
+                if (hits.isNotEmpty()) {
+                    log("event ${System.currentTimeMillis() / 1000 - events.newest()} s after it started (hub writes it ~4 s late)")
+                    SwingUtilities.invokeLater { hits.forEach { (mac, codes) -> onEvent(mac, codes) } }
+                }
+            }
+            // Only an UNREACHABLE hub counts toward a re-scan (a scan takes up to 20 s with no events meanwhile). "login keeps
+            // expiring" = another app on the same account (TV, a 2nd PC app) logged us out: the hub is right there, try again.
+            .onFailure { if (it is java.net.SocketException || it is java.net.SocketTimeoutException) fails++; log("events: ${it.message}") }
         Thread.sleep(1_000)
     }
 }

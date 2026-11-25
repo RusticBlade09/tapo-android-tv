@@ -25,6 +25,9 @@ class HubEvents(
     )
 
     private val last = HashMap<String, Long>() // device id -> newest event start already seen
+
+    /** Start (unix s) of the newest event seen on any camera — to log how late an event reached us. */
+    fun newest(): Long = last.values.maxOrNull() ?: 0L
     private var list: List<Pair<String, String>>? = null
 
     /** (camera MAC, event codes) for each camera with a new event since the last poll. */
