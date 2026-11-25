@@ -112,19 +112,94 @@ fun main() {
     var awtWindow: androidx.compose.ui.awt.ComposeWindow? = null
 
     val rec = Recordings(prefs, creds) { status.value = it } // the recordings panel + recording player (full screen)
+    // the dock on a big camera (hold Enter / right-click): screenshot, record, mic, neighbours, positions, saved — Dock.kt
+    val dock = Dock(prefs, { status.value = it }, { note.value = Note(it) }, { cams.toList() }) { file, clip, cam ->
+        full.value?.let { c -> rec.playFile(file, clip, cam) { muted -> c.sound = !muted } }
+    }
+    var eventCam: Cam? = null // a camera an event opened big: back to the grid 30 s after its last event (TV)
+    var enterDown = false // Enter acts on release (short) or on its first key repeat (held = the TV's "hold OK")
+    var enterHeld = false
     fun open(c: Cam) { full.value = c; c.sound = true }
-    fun close(c: Cam) { rec.closeAll(); full.value = null; c.sound = false }
+    fun close(c: Cam) {
+        if (c.recAt.value != 0L) dock.stopRec(c) // TV: leaving full screen stops a recording
+        dock.shown.value = false; dock.side.shown.value = false
+        rec.closeAll(); full.value = null; c.sound = false
+    }
     fun recordings(c: Cam) = rec.open(c.name, c.mac) { muted -> c.sound = !muted }
-    fun touched() { wake.value++; cams.forEach { it.markAt.value = 0L } } // like the TV: any key = the boss took over
+    fun touched() { wake.value++; eventCam = null; cams.forEach { it.markAt.value = 0L } } // like the TV: any key = the boss took over
 
-    // An event: red frame on that camera (grid AND full screen; until 30 s after its last event or a key) + the card.
-    // shortcut: the TV also opens the camera big / shows neighbours side by side — not on the PC yet (boss asked frames + card).
+    fun shortEnter(f: Cam?) {
+        when {
+            f == null -> cams.getOrNull(focus.value)?.let(::open)
+            dock.photo.value != null -> {}
+            dock.side.shown.value -> dock.side.enter()
+            dock.shown.value -> dock.doIt()
+            rec.isOpen -> rec.panelKey(Key.Enter)
+            rec.playing.value != null -> rec.clipKey(Key.Enter)
+            else -> recordings(f)
+        }
+    }
+    fun holdEnter(f: Cam?) {
+        when {
+            f == null || dock.photo.value != null || rec.isOpen || rec.playing.value != null || dock.shown.value -> {}
+            dock.side.shown.value -> dock.side.hold(dock.side.sel.value)
+            else -> dock.open(f)
+        }
+    }
+    fun otherKey(e: androidx.compose.ui.input.key.KeyEvent, f: Cam?): Boolean = when {
+        e.key == Key.F11 || (e.key == Key.Escape && f == null) -> {
+            // the monitor the window is on now (AWT units = Compose dp on desktop)
+            fullScreen.value = if (e.key == Key.F11 && fullScreen.value == null) awtWindow?.graphicsConfiguration?.bounds else null
+            true
+        }
+        f == null -> { // grid: arrows move the blue frame (2x2); Enter (shortEnter) = that camera big
+            val i = focus.value
+            val n = cams.size
+            when (e.key) {
+                Key.DirectionLeft -> { if (i % 2 == 1) focus.value = i - 1; true }
+                Key.DirectionRight -> { if (i % 2 == 0 && i + 1 < n) focus.value = i + 1; true }
+                Key.DirectionUp -> { if (i >= 2) focus.value = i - 2; true }
+                Key.DirectionDown -> { if (i + 2 < n) focus.value = i + 2; true }
+                else -> false
+            }
+        }
+        dock.photo.value != null -> { if (e.key == Key.Escape || e.key == Key.Backspace) dock.photo.value = null; true }
+        dock.side.shown.value -> dock.side.key(e)
+        dock.shown.value -> dock.key(e.key)
+        rec.isOpen -> rec.panelKey(e.key)
+        rec.playing.value != null -> rec.clipKey(e.key)
+        else -> when (e.key) {
+            Key.Escape, Key.Backspace -> { close(f); true }
+            // shortcut: step 10 = the TV's guess, never calibrated on the C530WS
+            Key.DirectionLeft -> f.move(-10, 0)
+            Key.DirectionRight -> f.move(10, 0)
+            Key.DirectionUp -> f.move(0, 10)
+            Key.DirectionDown -> f.move(0, -10)
+            else -> false
+        }
+    }
+
+    // An event: red frame on that camera (grid AND full screen; until 30 s after its last event or a key) + the card, and (TV)
+    // a camera WITHOUT neighbours opens big; neighbours stay side by side in the grid. Never interrupts the boss: a recording
+    // playing, a panel, the dock, a video being recorded, or that camera already big.
     fun onEvent(mac: String, codes: List<Int>) {
         val norm = { s: String -> s.uppercase().filter { it.isLetterOrDigit() } }
         val c = cams.firstOrNull { norm(it.mac) == norm(mac) } ?: return
         val at = System.currentTimeMillis()
         c.markAt.value = at
-        Thread { Thread.sleep(30_000); if (c.markAt.value == at) c.markAt.value = 0L }.apply { isDaemon = true }.start()
+        if (prefs.get("near_${c.ip}", "").isBlank() && full.value !== c && !rec.isOpen && rec.playing.value == null && !dock.busyNow &&
+            cams.none { it.recAt.value != 0L }) {
+            full.value?.let { it.sound = false }
+            open(c)
+            eventCam = c
+        }
+        Thread {
+            Thread.sleep(30_000)
+            if (c.markAt.value == at) {
+                c.markAt.value = 0L
+                SwingUtilities.invokeLater { if (eventCam === c && full.value === c) { eventCam = null; close(c) } } // back to the grid
+            }
+        }.apply { isDaemon = true }.start()
         val icon = codes.sortedDescending().firstNotNullOfOrNull { EVENT_ICONS[it] }
         note.value = Note((if (icon == null) "●  " else "") + "${eventWhat(codes)}  ·  ${c.name}", icon)
         log("event ${eventWhat(codes)} on ${c.name}")
@@ -138,42 +213,18 @@ fun main() {
         val ws = rememberWindowState(placement = WindowPlacement.Maximized, size = DpSize(1280.dp, 760.dp))
         val fs = fullScreen.value
         key(fs) { Window(
-            onCloseRequest = { cams.forEach { it.release() }; exitApplication() },
+            onCloseRequest = { cams.forEach { if (it.recAt.value != 0L) dock.stopRec(it); it.release() }; exitApplication() },
             state = if (fs == null) ws else rememberWindowState(position = WindowPosition(fs.x.dp, fs.y.dp), size = DpSize(fs.width.dp, fs.height.dp)),
             undecorated = fs != null,
             title = "TapoATV",
             onKeyEvent = { e ->
                 val f = full.value
-                if (e.type != KeyEventType.KeyDown) false
-                else {
-                    touched()
-                    if (e.key == Key.F11 || (e.key == Key.Escape && f == null)) {
-                        // the monitor the window is on now (AWT units = Compose dp on desktop)
-                        fullScreen.value = if (e.key == Key.F11 && fs == null) awtWindow?.graphicsConfiguration?.bounds else null
-                        true
-                    } else if (f == null) { // grid: arrows move the blue frame (2x2), Enter = that camera big
-                        val i = focus.value
-                        val n = cams.size
-                        when (e.key) {
-                            Key.DirectionLeft -> { if (i % 2 == 1) focus.value = i - 1; true }
-                            Key.DirectionRight -> { if (i % 2 == 0 && i + 1 < n) focus.value = i + 1; true }
-                            Key.DirectionUp -> { if (i >= 2) focus.value = i - 2; true }
-                            Key.DirectionDown -> { if (i + 2 < n) focus.value = i + 2; true }
-                            Key.Enter, Key.NumPadEnter -> { cams.getOrNull(i)?.let(::open); true }
-                            else -> false
-                        }
-                    } else if (rec.isOpen) rec.panelKey(e.key)
-                    else if (rec.playing.value != null) rec.clipKey(e.key)
-                    else when (e.key) {
-                        Key.Enter, Key.NumPadEnter -> { recordings(f); true } // TV: OK in full screen
-                        Key.Escape, Key.Backspace -> { close(f); true }
-                        // shortcut: step 10 = the TV's guess, never calibrated on the C530WS
-                        Key.DirectionLeft -> f.move(-10, 0)
-                        Key.DirectionRight -> f.move(10, 0)
-                        Key.DirectionUp -> f.move(0, 10)
-                        Key.DirectionDown -> f.move(0, -10)
-                        else -> false
-                    }
+                val enter = e.key == Key.Enter || e.key == Key.NumPadEnter
+                when {
+                    enter && e.type == KeyEventType.KeyUp -> { if (enterDown && !enterHeld) shortEnter(f); enterDown = false; true }
+                    e.type != KeyEventType.KeyDown -> false
+                    enter -> { touched(); if (!enterDown) { enterDown = true; enterHeld = false } else if (!enterHeld) { enterHeld = true; holdEnter(f) }; true }
+                    else -> { touched(); otherKey(e, f) }
                 }
             },
         ) {
@@ -187,15 +238,27 @@ fun main() {
                 val f = full.value
                 // full screen: no blue frame; red only during an event (boss 2026-11-21, like the TV)
                 // click = recordings panel open / shut (or pause a recording); double-click = back (recording → live → grid)
-                if (f != null) Tile(f, Modifier.fillMaxSize(), ContentScale.Fit, null, {
+                // right-click = the dock (TV: hold OK)
+                if (f != null) Tile(f, Modifier.fillMaxSize().rightClick { if (!rec.isOpen && rec.playing.value == null) dock.open(f) }, ContentScale.Fit, null, {
                     touched()
                     val p = rec.playing.value
-                    when { rec.isOpen -> rec.close(); p != null -> { p.poke(); p.pauseOrReplay() }; else -> recordings(f) }
+                    when {
+                        dock.shown.value -> dock.shown.value = false
+                        dock.side.shown.value -> dock.side.back()
+                        rec.isOpen -> rec.close()
+                        p != null -> { p.poke(); p.pauseOrReplay() }
+                        else -> recordings(f)
+                    }
                 }) { touched(); if (rec.playing.value != null) rec.stop() else close(f) }
                 val p = rec.playing.value
                 if (f != null && p != null && p.revealed.value) { // a recording covers the live picture
                     Box(Modifier.fillMaxSize().background(Color.Black)) { p.frame.value?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } }
                     RecordingBar(p, Modifier.align(Alignment.BottomCenter))
+                }
+                if (f != null) {
+                    SidePanel(dock.side, Modifier.align(Alignment.CenterEnd))
+                    if (f.recAt.value != 0L) RecPill(f, Modifier.align(Alignment.TopEnd))
+                    DockBar(dock, f, Modifier.align(Alignment.BottomCenter))
                 }
                 if (f != null) RecordingsPanel(rec, Modifier.align(Alignment.CenterEnd))
                 // The grid fills the whole screen, 2dp equal gaps. Pictures fill their tiles (Crop): on a 16:9 screen that cuts
@@ -212,6 +275,7 @@ fun main() {
                         }
                     }
                 }
+                dock.photo.value?.let { PhotoView(it) }
                 StatusCard(note.value?.let { it.text to it.icon } ?: status.value?.let { it to null }, Modifier.align(Alignment.BottomEnd))
             }
         } } // Window, key
@@ -341,11 +405,12 @@ internal fun log(s: String) = println("tapo +${System.currentTimeMillis() - t0} 
  * One camera: a decode thread (TapoStream → FFmpeg → Compose frames). On the PC always the HD stream, also in the grid
  * (boss 2026-11-21; the TV uses VGA there), so full screen is instant: it only switches [sound] on.
  */
-private class Cam(val ip: String, val name: String, @Volatile var mac: String, private val creds: Creds) {
+class Cam(val ip: String, val name: String, @Volatile var mac: String, private val creds: Creds) {
     val frame = mutableStateOf<ImageBitmap?>(null)
     val markAt = mutableStateOf(0L) // ≠ 0 = event: red frame (time it was set, so an older 30 s timer can't clear a newer one)
     val error = mutableStateOf<String?>(null)
-    private val control = TapoControl(ip, creds)
+    val control = TapoControl(ip, creds)
+    val recAt = mutableStateOf(0L) // ≠ 0 = this camera is being recorded to a file (dock → Record), since then
     @Volatile private var gen = 0
 
     @Volatile var sound = false // full screen = this camera's sound; the grid stays silent, like the TV

@@ -8,7 +8,7 @@ plugins {
 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 // Our own event icons: the SAME files the TV uses (Android vector XML, which Compose desktop can draw).
-sourceSets["main"].resources { srcDir("../app/src/main/res/drawable"); include("ic_ev_*.xml") }
+sourceSets["main"].resources { srcDir("../app/src/main/res/drawable"); include("ic_ev_*.xml", "ic_dock_*.xml") }
 
 compose.desktop {
     application {

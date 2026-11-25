@@ -248,7 +248,16 @@ class Recordings(private val prefs: Preferences, private val creds: Creds, priva
                 data.finish(r.exceptionOrNull()?.let { e -> if (e.message?.contains("no reply") == true) IOException("the HomeBase is not answering — try again in a few minutes") else e })
             }
         }
-        val p = ClipPlayer(c, camName, data)
+        show(ClipPlayer(c, camName, data))
+    }
+
+    /** A video saved on this PC (dock → Saved): same player and bar. shortcut: Esc goes back to live, not to the saved list. */
+    fun playFile(f: java.io.File, c: Clip, cam: String, muteLive: (Boolean) -> Unit) {
+        close(); stop(); mute = muteLive
+        show(ClipPlayer(c, cam, ClipData().apply { val b = f.readBytes(); add(b, b.size); finish(null) }))
+    }
+
+    private fun show(p: ClipPlayer) {
         playing.value = p
         mute(true) // live sound off while a recording plays (hub recordings are silent anyway)
         busy("Loading recording…")
