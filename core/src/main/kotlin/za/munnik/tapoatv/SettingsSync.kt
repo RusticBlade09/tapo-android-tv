@@ -33,6 +33,20 @@ class SettingsSync(
     private val state = runCatching { JSONObject(load()) }.getOrDefault(JSONObject())
     @Volatile private var sock: DatagramSocket? = null
 
+    /** A hub event another device saw first (camera MAC, event start unix s, codes). Set by the app; runs on the network thread. */
+    @Volatile var onEvent: ((mac: String, start: Long, codes: List<Int>) -> Unit)? = null
+
+    /** This device saw a new hub event: tell the others at once (boss 2026-11-25: TV and PC showed it at different times). */
+    fun event(mac: String, start: Long, codes: List<Int>) {
+        val b = eventMessage(mac, start, codes)
+        repeat(2) { send(b) } // Wi-Fi broadcasts get no ack: send twice, the receiver shows it only once (HubEvents.seen)
+    }
+
+    fun eventMessage(mac: String, start: Long, codes: List<Int>): String {
+        val e = JSONObject().put("mac", mac).put("start", start).put("codes", org.json.JSONArray(codes)).toString()
+        return JSONObject().put("app", "tapoatv").put("id", me).put("ev", e).put("sig", sign(e)).toString()
+    }
+
     /** This device changed [key]: keep it with the time, tell the others. */
     fun changed(key: String, value: String) {
         synchronized(this) { state.put(key, JSONObject().put("v", value).put("t", System.currentTimeMillis())); save(state.toString()) }
@@ -54,6 +68,14 @@ class SettingsSync(
     fun receive(text: String): Boolean {
         val m = runCatching { JSONObject(text) }.getOrNull() ?: return false
         if (m.optString("app") != "tapoatv" || m.optString("id") == me) return false
+        if (m.has("ev")) {
+            val e = m.optString("ev")
+            if (sign(e) != m.optString("sig")) return false
+            val j = runCatching { JSONObject(e) }.getOrNull() ?: return false
+            val codes = j.optJSONArray("codes")?.let { a -> List(a.length()) { a.optInt(it) } } ?: emptyList()
+            onEvent?.invoke(j.optString("mac"), j.optLong("start"), codes)
+            return false
+        }
         val s = m.optString("s")
         if (sign(s) != m.optString("sig")) return false // another password, or tampered with
         val theirs = runCatching { JSONObject(s) }.getOrNull() ?: return false
@@ -96,10 +118,10 @@ class SettingsSync(
         }.apply { isDaemon = true }.start()
     }
 
-    private fun send() {
+    private fun send(text: String? = null) {
         val so = sock ?: return
         Thread { // never on Android's main thread
-            runCatching { val b = message().toByteArray(); so.send(DatagramPacket(b, b.size, InetAddress.getByName("255.255.255.255"), PORT)) }
+            runCatching { val b = (text ?: message()).toByteArray(); so.send(DatagramPacket(b, b.size, InetAddress.getByName("255.255.255.255"), PORT)) }
         }.apply { isDaemon = true }.start()
     }
 }

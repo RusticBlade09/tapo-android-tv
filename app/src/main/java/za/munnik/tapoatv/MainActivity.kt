@@ -117,6 +117,13 @@ class MainActivity : Activity() {
             android.util.Log.d("sync", "from another device: $k = $v")
         }.apply {
             prefs.all.forEach { (k, v) -> seed(k, if (v is Set<*>) v.joinToString(",") else v.toString()) }
+            // an event the PC saw first: show it now, unless our own poll already did (HubEvents.seen)
+            onEvent = { mac, start, codes ->
+                if (events?.second?.seen(mac, start) != false) {
+                    android.util.Log.d("events", "from another device: $mac start=$start now=${System.currentTimeMillis() / 1000} codes=$codes")
+                    main.post { if (inFront) eventFor(mac, codes) } // hidden app: no camera may start playing
+                }
+            }
             start()
         }
     }
@@ -711,9 +718,10 @@ class MainActivity : Activity() {
     // ---------- event → that camera full screen ----------
     // The hub's detection list (the same one behind the event icons on the recording cards) is asked every 5 s.
     // shortcut: polling, so an event shows a few seconds late; fine for a TV wall, push would need the cloud.
-    private val lastEvent = HashMap<String, Long>() // hub device id -> newest event start already seen
-    private var hubList: List<org.json.JSONObject>? = null
+    // core HubEvents (same as the PC); it also knows which events the PC already told us about (HubEvents.seen)
+    @Volatile private var events: Pair<TapoControl, HubEvents>? = null
     private var polling = false
+    private var inFront = false // between onStart and onStop
     private val eventPoll = object : Runnable {
         override fun run() { pollEvents(); main.postDelayed(this, 1_000) } // 1 s: the hub itself adds ~4 s
     }
@@ -734,18 +742,13 @@ class MainActivity : Activity() {
         polling = true
         bg.execute {
             val hits = runCatching {
-                val now = System.currentTimeMillis() / 1000
-                val list = hubList ?: h.second.hubCameras().also { hubList = it }
-                list.mapNotNull { e ->
-                    val dev = e.getString("device_id")
-                    val last = h.second.detections(dev, e.optString("mac"), now - 120, now + 60).maxByOrNull { it.first }
-                    val newest = last?.first ?: 0L
-                    val before = lastEvent.put(dev, maxOf(newest, lastEvent[dev] ?: 0L))
-                    if (newest > (before ?: 0L)) android.util.Log.d("events", "${e.optString("alias")} newest=$newest now=$now codes=${last?.second}") // delay check
-                    // the first poll only learns what is already there; after that a newer start = a new event
-                    if (before != null && newest > before) e.optString("mac") to last!!.second else null
-                }
+                val ev = events?.takeIf { it.first === h.second }?.second ?: HubEvents(h.second).also { events = h.second to it }
+                ev.poll() // the first poll only learns what is already there; after that a newer start = a new event
             }.onFailure { android.util.Log.w("events", "poll: ${it.message}") }.getOrDefault(emptyList())
+            hits.forEach { (mac, codes, start) ->
+                android.util.Log.d("events", "$mac start=$start now=${System.currentTimeMillis() / 1000} codes=$codes") // delay check
+                sync?.event(mac, start, codes) // we saw it first: tell the PC
+            }
             main.post { polling = false; hits.forEach { (mac, codes) -> eventFor(mac, codes) } }
         }
     }
@@ -808,6 +811,7 @@ class MainActivity : Activity() {
     // Live video: drop the streams when the app is hidden, start fresh when it comes back.
     override fun onStop() {
         super.onStop()
+        inFront = false
         main.removeCallbacks(eventPoll)
         endEventMode()
         stopRec()
@@ -817,6 +821,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        inFront = true
         main.removeCallbacks(eventPoll)
         main.postDelayed(eventPoll, 5_000)
         wakeFrame()

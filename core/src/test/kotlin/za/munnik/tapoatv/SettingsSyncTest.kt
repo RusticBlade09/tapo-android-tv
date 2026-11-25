@@ -40,6 +40,17 @@ class SettingsSyncTest {
         assertEquals("", tv.got["near_1"]) // a real change beats the seed
     }
 
+    @Test fun anEventReachesTheOtherDeviceOnlyWithTheSamePassword() {
+        val tv = Dev(); val pc = Dev(); val stranger = Dev("other hash")
+        var got: Triple<String, Long, List<Int>>? = null
+        pc.sync.onEvent = { mac, start, codes -> got = Triple(mac, start, codes) }
+        assertFalse(pc.sync.receive(stranger.sync.eventMessage("AA-BB", 130L, listOf(4))))
+        assertEquals(null, got)
+        pc.sync.receive(tv.sync.eventMessage("AA-BB", 130L, listOf(4, 2)))
+        assertEquals(Triple("AA-BB", 130L, listOf(4, 2)), got)
+        assertTrue(pc.got.isEmpty()) // an event is not a setting
+    }
+
     @Test fun otherPasswordAndPrivateKeysAreIgnored() {
         val tv = Dev(); val stranger = Dev("other hash")
         stranger.sync.changed("near_1", "2")

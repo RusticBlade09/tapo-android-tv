@@ -13,7 +13,8 @@ fun eventWhat(codes: List<Int>) =
  * New events from the H500's detection list (the same list behind the recording cards' icons). Call [poll] every second;
  * the first poll only learns what is already there, after that a newer start time = a new event.
  * shortcut: polling, so an event shows a few seconds late (the hub itself adds ~4 s); push would need the cloud.
- * The TV (MainActivity.pollEvents) still has its own copy of this logic — move it here when the TV is next touched.
+ * Events are also shared between our devices (SettingsSync.event): whichever device sees one first tells the others, and
+ * [seen] makes sure each device shows an event only once, whether its own poll or the network brought it.
  */
 class HubEvents(
     private val cameras: () -> List<Pair<String, String>>, // hub device id to camera MAC
@@ -24,16 +25,24 @@ class HubEvents(
         { dev, mac -> val now = System.currentTimeMillis() / 1000; hub.detections(dev, mac, now - 120, now + 60) },
     )
 
-    private val last = HashMap<String, Long>() // device id -> newest event start already seen
+    private val last = HashMap<String, Long>() // camera MAC (letters + digits only) -> newest event start already seen
+    private fun norm(mac: String) = mac.uppercase().filter { it.isLetterOrDigit() }
 
     /** Start (unix s) of the newest event seen on any camera — to log how late an event reached us. */
-    fun newest(): Long = last.values.maxOrNull() ?: 0L
+    @Synchronized fun newest(): Long = last.values.maxOrNull() ?: 0L
     private var list: List<Pair<String, String>>? = null
 
-    /** (camera MAC, event codes) for each camera with a new event since the last poll. */
-    fun poll(): List<Pair<String, List<Int>>> = (list ?: cameras().also { list = it }).mapNotNull { (dev, mac) ->
+    /** An event another device told us about: true = new here (show it), false = already shown. */
+    @Synchronized fun seen(mac: String, start: Long): Boolean {
+        val before = last[norm(mac)] ?: 0L
+        if (start > before) last[norm(mac)] = start
+        return start > before
+    }
+
+    /** (camera MAC, event codes, event start) for each camera with a new event since the last poll. */
+    fun poll(): List<Triple<String, List<Int>, Long>> = (list ?: cameras().also { list = it }).mapNotNull { (dev, mac) ->
         val newest = detections(dev, mac).maxByOrNull { it.first } ?: return@mapNotNull null
-        val before = last.put(dev, maxOf(newest.first, last[dev] ?: 0L))
-        if (before != null && newest.first > before) mac to newest.second else null
+        val before = synchronized(this) { last.put(norm(mac), maxOf(newest.first, last[norm(mac)] ?: 0L)) }
+        if (before != null && newest.first > before) Triple(mac, newest.second, newest.first) else null
     }
 }

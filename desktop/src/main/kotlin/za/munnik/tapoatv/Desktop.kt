@@ -214,6 +214,13 @@ fun main() {
         log("event ${eventWhat(codes)} on ${c.name}")
     }
 
+    // An event the TV (or another device) saw first: show it now, unless our own poll already did (HubEvents.seen).
+    sync?.onEvent = { mac, start, codes ->
+        if (hubEvents?.seen(mac, start) != false) {
+            log("event from another device, ${System.currentTimeMillis() / 1000 - start} s after it started")
+            SwingUtilities.invokeLater { onEvent(mac, codes) }
+        }
+    }
     Thread { findCameras(prefs, creds, cams, status, { rec.hub = it }, ::onEvent) }.start()
 
     application {
@@ -370,7 +377,7 @@ private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>
     }
     prefs.put("hub", h.first)
     onHub(Hub(h.first, h.second))
-    var events = HubEvents(h.second)
+    var events = HubEvents(h.second).also { hubEvents = it }
     var fails = 0
     while (true) { // 1 s like the TV; the hub itself adds ~4 s
         // The HomeBase changes its IP now and then (seen 2026-11-22: .215 → .216 → .217): 5 failed polls in a row = look for it again.
@@ -380,7 +387,7 @@ private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>
                 log("hub moved to ${n.first}")
                 prefs.put("hub", n.first)
                 onHub(Hub(n.first, n.second))
-                events = HubEvents(n.second)
+                events = HubEvents(n.second).also { hubEvents = it }
             }
         }
         val t = System.currentTimeMillis()
@@ -392,6 +399,7 @@ private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>
                 fails = 0
                 if (hits.isNotEmpty()) {
                     log("event ${System.currentTimeMillis() / 1000 - events.newest()} s after it started (hub writes it ~4 s late)")
+                    hits.forEach { (mac, codes, start) -> sync?.event(mac, start, codes) } // we saw it first: tell the TV
                     SwingUtilities.invokeLater { hits.forEach { (mac, codes) -> onEvent(mac, codes) } }
                 }
             }
@@ -409,6 +417,9 @@ private fun add(cams: MutableList<Cam>, new: List<Cam>) {
 
 /** Settings shared with the other devices (set in main). */
 internal var sync: SettingsSync? = null
+
+/** The hub poller now running (null until the HomeBase is found) — the network's events check it so none shows twice. */
+@Volatile internal var hubEvents: HubEvents? = null
 
 private val t0 = System.currentTimeMillis()
 internal fun log(s: String) = println("tapo +${System.currentTimeMillis() - t0} ms: $s")
