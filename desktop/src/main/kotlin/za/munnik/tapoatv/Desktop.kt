@@ -86,7 +86,17 @@ private val EVENT_ICONS = mapOf(6 to "ic_ev_person.xml", 9 to "ic_ev_pet.xml", 8
 /** A short message in the status card that goes away by itself after 2.5 s (TV: note()). */
 private class Note(val text: String, val icon: String? = null)
 
+/**
+ * One copy only. The HomeBase keeps ONE login per device: a 2nd TapoATV on this PC logs the 1st out, and events arrive late
+ * (proven 2026-11-25). The TV and the PC do NOT clash. Held in a top-level val so it stays open as long as the app runs.
+ */
+private val oneCopy = runCatching { java.net.ServerSocket(47321, 1, java.net.InetAddress.getLoopbackAddress()) }.getOrNull()
+
 fun main() {
+    if (oneCopy == null) {
+        JOptionPane.showMessageDialog(null, "TapoATV is already open.", "TapoATV", JOptionPane.INFORMATION_MESSAGE)
+        return
+    }
     val prefs = Preferences.userRoot().node("za/munnik/tapoatv") // same idea as the TV: only the hashes are kept
     val creds = savedCreds(prefs) ?: askPassword(prefs) ?: return
     avutil.av_log_set_level(avutil.AV_LOG_ERROR) // FFmpeg is chatty about the Tapo stream's unknown sound track
