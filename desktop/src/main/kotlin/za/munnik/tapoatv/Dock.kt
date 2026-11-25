@@ -353,14 +353,14 @@ fun DockBar(d: Dock, c: Cam, m: Modifier) {
             val buttons = listOf("ic_dock_shot.xml" to "Screenshot", "ic_dock_rec.xml" to if (c.recAt.value != 0L) "Stop" else "Record",
                 (if (mic == true) "ic_dock_mic_off.xml" else "ic_dock_mic.xml") to when (mic) { true -> "Mic off"; false -> "Mic on"; null -> "Mic …" },
                 "ic_dock_link.xml" to "Neighbours", "ic_dock_pos.xml" to "Positions", "ic_dock_saved.xml" to "Saved")
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { // PC: smaller than the TV (boss 2026-11-25: you click with a mouse here)
                 buttons.forEachIndexed { i, (icon, text) ->
-                    Row(Modifier.background(if (i == d.sel.value) BLUE_D else TILE, RoundedCornerShape(14.dp))
-                        .combinedClickable { d.sel.value = i; d.doIt(i) }.padding(horizontal = 18.dp, vertical = 10.dp),
+                    Row(Modifier.background(if (i == d.sel.value) BLUE_D else TILE, RoundedCornerShape(10.dp))
+                        .combinedClickable { d.sel.value = i; d.doIt(i) }.padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Image(painterResource(icon), null, Modifier.size(34.dp))
-                        Spacer(Modifier.width(10.dp))
-                        BasicText(text, style = TextStyle(Color.White, 26.sp))
+                        Image(painterResource(icon), null, Modifier.size(24.dp))
+                        Spacer(Modifier.width(8.dp))
+                        BasicText(text, style = TextStyle(Color.White, 18.sp))
                     }
                 }
             }
