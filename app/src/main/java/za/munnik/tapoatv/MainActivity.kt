@@ -40,6 +40,10 @@ import java.util.concurrent.Executors
 var sync: SettingsSync? = null
 
 /** Grid tag top-right (boss 2026-11-28): "CAMERA 3" → "C3"; any other name stays as it is. */
+/** Battery cams (boss 2026-11-28): asleep in the grid, live only when opened or on an event — streaming drains them. */
+// shortcut: known Tapo battery/solar models by name; add a model here when the boss gets a new one
+val BATTERY_MODELS = setOf("C400", "C402", "C410", "C420", "C425", "C460", "C660", "D230", "D235")
+
 fun tagOf(name: String) = Regex("""(?i)^camera\s*(\d+)$""").find(name.trim())?.let { "C" + it.groupValues[1] } ?: name
 
 class MainActivity : Activity() {
@@ -50,6 +54,7 @@ class MainActivity : Activity() {
         var mac = ""
         var clip: Clip? = null // a hub recording is playing instead of live
         var live = false // first frame shown (or gave up) — the start-up spinner waits for every camera
+        var battery = false // sleeps in the grid (BATTERY_MODELS)
     }
 
     private var scanning = false // network scan still running
@@ -161,11 +166,13 @@ class MainActivity : Activity() {
         val known = prefs.getStringSet("cams", emptySet())!!
         scanning = true
         startup = true
-        showGrid(known.sortedBy { it.substringAfterLast('.').toInt() }.map { ip -> Triple(ip, TapoControl(ip, c), null) })
+        // grid order = camera name (boss 2026-11-28: C1, C2, C3), not IP; shortcut: plain text order, "CAMERA 10" would come before 2
+        showGrid(known.sortedBy { prefs.getString("name_$it", it) }.map { ip -> Triple(ip, TapoControl(ip, c), null) })
         bg.execute {
             val all = (Scanner.scan() + known).distinct().sortedBy { it.substringAfterLast('.').toInt() }
                 .map { ip -> TapoControl(ip, c).let { ctl -> Triple(ip, ctl, bg.submit<org.json.JSONObject?> { ctl.info() }) } }
                 .map { (ip, ctl, info) -> Triple(ip, ctl, info.get()) }
+                .sortedBy { (ip, _, info) -> info?.optString("device_alias")?.takeIf { it.isNotEmpty() } ?: prefs.getString("name_$ip", ip) }
             // shortcut: a Tapo hub (H500 etc.) is spotted by its model name starting with "H"; it has no live video
             val isHub = { t: Triple<String, TapoControl, org.json.JSONObject?> -> t.third?.optString("device_model")?.startsWith("H") == true }
             val found = all.filterNot(isHub)
@@ -175,6 +182,7 @@ class MainActivity : Activity() {
             found.forEach { (ip, _, info) -> // remembered so the next start can label the tiles before the scan is done
                 info?.optString("device_alias")?.takeIf { it.isNotEmpty() }?.let { edit.putString("name_$ip", it) }
                 info?.optString("mac")?.takeIf { it.isNotEmpty() }?.let { edit.putString("mac_$ip", it) }
+                info?.optString("device_model")?.takeIf { it.isNotEmpty() }?.let { edit.putString("model_$ip", it) }
             }
             edit.apply()
             main.post {
@@ -244,14 +252,25 @@ class MainActivity : Activity() {
             cam.control = ctl
             cam.name = info?.optString("device_alias")?.takeIf { it.isNotEmpty() } ?: prefs.getString("name_$ip", null) ?: ip
             cam.mac = info?.optString("mac")?.takeIf { it.isNotEmpty() } ?: prefs.getString("mac_$ip", "")!!
+            cam.battery = (info?.optString("device_model")?.takeIf { it.isNotEmpty() } ?: prefs.getString("model_$ip", "")) in BATTERY_MODELS
             cams += cam
             t.isFocusable = true
             t.setOnClickListener { if (full == null) openFull(cam) }
-            play(cam, hd = false)
+            gridPlay(cam)
         }
         tiles.drop(shown.size).forEach { it.isFocusable = false; it.getChildAt(1).visibility = View.GONE }
         tiles[0].requestFocus()
         pageLabel()
+    }
+
+    /** Small live picture in the grid — except a battery cam without an event: it stays asleep, just its tag on black. */
+    private fun gridPlay(cam: Cam) {
+        if (!cam.battery || cam.ip in marked) return play(cam, hd = false)
+        cam.player?.release(); cam.player = null
+        // drop its last frame (keep_content_on_player_reset would leave an old picture that looks live)
+        cam.view.player = null; cam.view.setKeepContentOnPlayerReset(false); cam.view.setKeepContentOnPlayerReset(true)
+        cam.label.text = tagOf(cam.name); cam.label.visibility = View.VISIBLE
+        cam.live = true; liveCheck()
     }
 
     private fun play(cam: Cam, hd: Boolean, clip: Clip? = null) {
@@ -304,7 +323,7 @@ class MainActivity : Activity() {
                 cam.label.text = if (refused) "${cam.name} — password refused (is Third-Party Compatibility on?)"
                 else "${cam.name} — no picture (asleep?), retrying…"
                 cam.label.visibility = View.VISIBLE
-                main.postDelayed({ if (cam.player === p) play(cam, cam === full) }, if (refused) 600_000L else 30_000L)
+                main.postDelayed({ if (cam.player === p) { if (cam === full) play(cam, hd = true) else gridPlay(cam) } }, if (refused) 600_000L else 30_000L)
             }
         })
         p.addAnalyticsListener(androidx.media3.exoplayer.util.EventLogger("cam-${cam.ip}"))
@@ -425,7 +444,7 @@ class MainActivity : Activity() {
         cam.tile.foreground = getDrawable(R.drawable.focus)
         wakeFrame()
         listOf(R.id.row0, R.id.row1, R.id.tile0, R.id.tile1, R.id.tile2, R.id.tile3).forEach { findViewById<View>(it).visibility = View.VISIBLE }
-        cams.forEach { play(it, hd = false) }
+        cams.forEach { gridPlay(it) }
         cam.tile.requestFocus()
     }
 
@@ -637,7 +656,10 @@ class MainActivity : Activity() {
     // cameras with a fresh event while neighbours are shown side by side: their tile frame turns red (boss 2026-11-19)
     private val marked = HashSet<String>()
     private fun mark(ip: String?) {
+        val was = marked.toSet()
         if (ip == null) marked.clear() else marked += ip
+        // a battery cam in the grid wakes for its event and goes back to sleep when the event is over
+        cams.filter { it.battery && it !== full && (it.ip in was) != (it.ip in marked) }.forEach { gridPlay(it) }
         cams.forEach { // full screen: no frame, except red during an event (boss 2026-11-21)
             it.tile.foreground = if (it.ip in marked) getDrawable(R.drawable.event_frame) else if (it === full) null else getDrawable(R.drawable.focus)
         }
@@ -829,7 +851,7 @@ class MainActivity : Activity() {
         main.postDelayed(eventPoll, 5_000)
         wakeFrame()
         val f = full
-        if (f != null) play(f, hd = true) else cams.forEach { play(it, hd = false) }
+        if (f != null) play(f, hd = true) else cams.forEach { gridPlay(it) }
     }
 
     override fun onDestroy() {
