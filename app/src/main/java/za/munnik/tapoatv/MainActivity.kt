@@ -39,8 +39,8 @@ import java.util.concurrent.Executors
 /** Settings shared with the other devices (started once the password hash is known). */
 var sync: SettingsSync? = null
 
-/** Grid tag top-right (boss 2026-11-28): "CAMERA 3" → "c3"; any other name stays as it is. */
-fun tagOf(name: String) = Regex("""(?i)^camera\s*(\d+)$""").find(name.trim())?.let { "c" + it.groupValues[1] } ?: name
+/** Grid tag top-right (boss 2026-11-28): "CAMERA 3" → "C3"; any other name stays as it is. */
+fun tagOf(name: String) = Regex("""(?i)^camera\s*(\d+)$""").find(name.trim())?.let { "C" + it.groupValues[1] } ?: name
 
 class MainActivity : Activity() {
     private class Cam(val ip: String, val tile: FrameLayout, val view: PlayerView, val label: TextView) {
