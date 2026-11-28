@@ -756,7 +756,6 @@ class MainActivity : Activity() {
     private val eventBack = Runnable {
         eventIp = null
         mark(null)
-        if (full != null) closeFull()
         if (page != eventFromPage) flip(eventFromPage - page)
     }
     private fun endEventMode() { eventIp = null; main.removeCallbacks(eventBack); mark(null) }
@@ -799,31 +798,14 @@ class MainActivity : Activity() {
         if (f?.clip != null || panel.isOpen || pos.isOpen || gal.isOpen || dock.visibility == View.VISIBLE || rec != null) return
         val ip = roster[i].first
         val from = if (eventIp != null) eventFromPage else page
-        // Neighbours on the same dashboard page (a car driving from one camera into the next): show them side by side
-        // in the grid instead of jumping between them; red pill = which one had the event.
-        // shortcut: neighbours on different dashboard pages fall back to "the newest event goes big".
-        val group = neighbours(ip).filter { n -> roster.any { it.first == n } } + ip
-        if (group.size > 1 && group.all { n -> roster.indexOfFirst { it.first == n } / 4 == i / 4 }) {
-            if (f != null && eventIp == null && f.ip in group) return // the boss himself is already watching this spot
-            if (f != null) closeFull()
-            if (i / 4 != page) flip(i / 4 - page)
-            mark(ip)
-            eventNote(codes, cams.firstOrNull { it.ip == ip }?.name ?: ip)
-            eventIp = ip; eventFromPage = from
-            main.removeCallbacks(eventBack); main.postDelayed(eventBack, 30_000)
-            return
-        }
-        if (f?.ip == ip) { // already big: an event-opened camera stays 30 s more; one the boss opened is left alone
-            if (eventIp == f.ip) { main.removeCallbacks(eventBack); main.postDelayed(eventBack, 30_000) }
-            return
-        }
-        if (f != null) closeFull()
+        val name = cams.firstOrNull { it.ip == ip }?.name ?: prefs.getString("name_$ip", ip)!!
+        // No camera goes big by itself any more (boss 2026-11-28: "ons sal self kliek"): the event camera gets a red frame
+        // in the grid (a sleeping battery cam wakes in its tile) + the event card; a camera the boss opened is left alone.
+        if (f != null) { eventNote(codes, name); return }
         if (i / 4 != page) flip(i / 4 - page)
-        val cam = cams.firstOrNull { it.ip == roster[i].first } ?: return
-        openFull(cam)
-        mark(cam.ip)
-        eventNote(codes, cam.name)
-        eventIp = cam.ip; eventFromPage = from
+        mark(ip)
+        eventNote(codes, name)
+        eventIp = ip; eventFromPage = from
         main.removeCallbacks(eventBack); main.postDelayed(eventBack, 30_000)
     }
 
