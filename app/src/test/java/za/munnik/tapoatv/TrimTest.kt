@@ -16,5 +16,6 @@ class TrimTest {
     @Test fun timeFromName() = assertEquals("2026-11-11_19-35-45",
         SavedFiles.stamp().format(java.util.Date(SavedFiles.timeOf("CAMERA 1_2026-11-11_19-35-45.mp4")!! * 1000)))
     @Test fun noTimeInName() = assertEquals(null, SavedFiles.timeOf("holiday.jpg"))
+    @Test fun gridTag() = assertEquals(listOf("c1", "c3", "Gate"), listOf("CAMERA 1", "Camera3", "Gate").map(::tagOf))
     @Test fun cameraName() = assertEquals("CAMERA 1", SavedFiles.camOf("CAMERA 1_2026-11-11_19-35-45.ts"))
 }

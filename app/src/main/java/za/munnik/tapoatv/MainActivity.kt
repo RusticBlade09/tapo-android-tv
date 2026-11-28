@@ -39,6 +39,9 @@ import java.util.concurrent.Executors
 /** Settings shared with the other devices (started once the password hash is known). */
 var sync: SettingsSync? = null
 
+/** Grid tag top-right (boss 2026-11-28): "CAMERA 3" → "c3"; any other name stays as it is. */
+fun tagOf(name: String) = Regex("""(?i)^camera\s*(\d+)$""").find(name.trim())?.let { "c" + it.groupValues[1] } ?: name
+
 class MainActivity : Activity() {
     private class Cam(val ip: String, val tile: FrameLayout, val view: PlayerView, val label: TextView) {
         var player: ExoPlayer? = null
@@ -181,7 +184,7 @@ class MainActivity : Activity() {
                     roster = found
                     val cam = cams.firstOrNull { it.ip == ip } ?: return@forEach // on another dashboard page
                     cam.control = ctl
-                    info?.optString("device_alias")?.takeIf { it.isNotEmpty() }?.let { cam.name = it; if (cam !== full) cam.label.text = it }
+                    info?.optString("device_alias")?.takeIf { it.isNotEmpty() }?.let { cam.name = it; if (cam !== full) cam.label.text = tagOf(it) }
                     info?.optString("mac")?.takeIf { it.isNotEmpty() }?.let { cam.mac = it }
                 } else { releaseAll(); showGrid(found) }
                 liveCheck()
@@ -258,9 +261,9 @@ class MainActivity : Activity() {
         if (rec?.ip == cam.ip && (clip != null || !hd)) stopRec()
         if (clip != null) hideDock()
         cam.clip = clip
-        cam.label.text = cam.name
-        // no name labels (boss 2026-11-19); the label only comes up for an error
-        cam.label.visibility = View.GONE
+        cam.label.text = tagOf(cam.name)
+        // short tag in the grid (boss 2026-11-28: "c1"/"c2"/"c3"); full screen stays clean; errors reuse the label
+        cam.label.visibility = if (hd) View.GONE else View.VISIBLE
         // A recording: hidden + paused behind the spinner card until its first frame (and at least 2.5 s),
         // then picture, bar and playback start together (showClipBar).
         cam.view.alpha = if (clip != null) 0f else 1f
