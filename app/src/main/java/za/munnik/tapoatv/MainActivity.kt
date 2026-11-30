@@ -162,7 +162,7 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("tapo", MODE_PRIVATE)
         // A busy camera can miss the scan, so cameras seen before are always kept — and started right away,
         // so their pictures come up while the scan runs. The one card spinner stays until all of it is done.
-        // shortcut: an old IP stays forever if a camera moves; fine while the cameras have static IPs.
+        // A camera that moved to a new IP (router reset, 2026-11-30) is recognised by its MAC and its old IP is dropped.
         val known = prefs.getStringSet("cams", emptySet())!!
         scanning = true
         startup = true
@@ -175,10 +175,14 @@ class MainActivity : Activity() {
                 .sortedBy { (ip, _, info) -> info?.optString("device_alias")?.takeIf { it.isNotEmpty() } ?: prefs.getString("name_$ip", ip) }
             // shortcut: a Tapo hub (H500 etc.) is spotted by its model name starting with "H"; it has no live video
             val isHub = { t: Triple<String, TapoControl, org.json.JSONObject?> -> t.third?.optString("device_model")?.startsWith("H") == true }
-            val found = all.filterNot(isHub)
+            // old IPs that don't answer while the same MAC answers somewhere else = the camera moved: forget them
+            val liveMacs = all.mapNotNull { (_, _, info) -> info?.optString("mac")?.uppercase()?.takeIf { it.isNotEmpty() } }.toSet()
+            val moved = all.filter { (ip, _, info) -> info == null && prefs.getString("mac_$ip", "")!!.uppercase() in liveMacs }.map { it.first }.toSet()
+            val found = all.filterNot(isHub).filterNot { it.first in moved }
             val hubIp = all.firstOrNull(isHub)?.first ?: prefs.getString("hub", null)
             hub = hubIp?.let { ip -> ip to (all.firstOrNull { it.first == ip }?.second ?: TapoControl(ip, c)) }
-            val edit = prefs.edit().putStringSet("cams", known + found.filter { it.third != null }.map { it.first }).putString("hub", hubIp)
+            val edit = prefs.edit().putStringSet("cams", known - moved + found.filter { it.third != null }.map { it.first }).putString("hub", hubIp)
+            moved.forEach { ip -> listOf("name_", "mac_", "model_").forEach { edit.remove(it + ip) } }
             found.forEach { (ip, _, info) -> // remembered so the next start can label the tiles before the scan is done
                 info?.optString("device_alias")?.takeIf { it.isNotEmpty() }?.let { edit.putString("name_$ip", it) }
                 info?.optString("mac")?.takeIf { it.isNotEmpty() }?.let { edit.putString("mac_$ip", it) }
