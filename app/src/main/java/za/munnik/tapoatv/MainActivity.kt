@@ -341,7 +341,13 @@ class MainActivity : Activity() {
             }
         })
         // every live frame about to be shown (playback thread): the stall watchdog compares against it
-        if (clip == null) p.setVideoFrameMetadataListener { _, _, _, _ -> if (cam.player === p) cam.lastFrame = SystemClock.uptimeMillis() }
+        if (clip == null) p.setVideoFrameMetadataListener { _, _, _, _ ->
+            if (cam.player !== p) return@setVideoFrameMetadataListener
+            val now = SystemClock.uptimeMillis()
+            // measuring (boss 2026-11-30 "meet eers"): every pause > 300 ms between two frames, to pick a "picture jerks" limit
+            if (cam.lastFrame > 0 && now - cam.lastFrame > 300) android.util.Log.d("gap", "${tagOf(cam.name)} ${if (cam === full) "full" else "grid"} ${now - cam.lastFrame}")
+            cam.lastFrame = now
+        }
         p.addAnalyticsListener(androidx.media3.exoplayer.util.EventLogger("cam-${cam.ip}"))
         p.setMediaSource(source)
         p.playWhenReady = clip == null // a recording starts paused; showClipBar() presses play
