@@ -56,7 +56,8 @@ class MainActivity : Activity() {
         var live = false // first frame shown (or gave up) — the start-up spinner waits for every camera
         var battery = false // sleeps in the grid (BATTERY_MODELS)
         @Volatile var lastFrame = 0L // uptime of the newest live frame of this player; 0 = none yet
-        var stalled = false // picture stood still > 5 s: flashing yellow frame until the new stream shows frames (min 3 s)
+        @Volatile var firstFrame = 0L // uptime of this player's first frame (a new stream jerks for a few seconds)
+        var stalled = false // picture stood still > 3 s, or jerked > 1 s: flashing yellow frame until the new stream shows frames (min 3 s)
         var stalledAt = 0L
         val stalls = ArrayDeque<Long>() // when it stalled, for "keeps freezing"
     }
@@ -346,6 +347,10 @@ class MainActivity : Activity() {
             val now = SystemClock.uptimeMillis()
             // measuring (boss 2026-11-30 "meet eers"): every pause > 300 ms between two frames, to pick a "picture jerks" limit
             if (cam.lastFrame > 0 && now - cam.lastFrame > 300) android.util.Log.d("gap", "${tagOf(cam.name)} ${if (cam === full) "full" else "grid"} ${now - cam.lastFrame}")
+            // the picture stood still > 1 s and moves again = it jerked: short yellow flash, no reconnect (boss 2026-11-30;
+            // measured: a healthy stream never pauses > 0.5 s after its first 6 s)
+            if (cam.lastFrame > 0 && now - cam.lastFrame > 1_000 && now - cam.firstFrame > 6_000) main.post { jerk(cam, p) }
+            if (cam.lastFrame == 0L) cam.firstFrame = now
             cam.lastFrame = now
         }
         p.addAnalyticsListener(androidx.media3.exoplayer.util.EventLogger("cam-${cam.ip}"))
@@ -704,7 +709,7 @@ class MainActivity : Activity() {
     }
 
     // ---------- stall warning (boss 2026-11-30) ----------
-    // No new live frame for 5 s → flashing YELLOW frame (grid and full screen) + the stream is opened again.
+    // No new live frame for 3 s → flashing YELLOW frame (grid and full screen) + the stream is opened again.
     // The 3rd time within a minute → the status card says so. A sleeping battery cam has no player, so it never counts.
     // shortcut: only watches after a player's first frame; a stream that never starts is left to onPlayerError's retry.
     private var blink = false
@@ -714,13 +719,23 @@ class MainActivity : Activity() {
             blink = !blink
             cams.toList().forEach { cam ->
                 val p = cam.player
-                if (p != null && cam.clip == null && p.playerError == null && cam.lastFrame > 0 && now - cam.lastFrame > 5_000) stall(cam, now)
+                // 3 s (boss 2026-11-30: 5 s was too long)
+                if (p != null && cam.clip == null && p.playerError == null && cam.lastFrame > 0 && now - cam.lastFrame > 3_000) stall(cam, now)
                 // back: frames flow again — the yellow stays at least 3 s, a quick reconnect would hide it (seen: 0.6 s)
-                if (cam.stalled && cam.lastFrame > 0 && now - cam.stalledAt > 3_000) unstall(cam)
+                if (cam.stalled && cam.lastFrame > 0 && now - cam.lastFrame < 1_000 && now - cam.stalledAt > 3_000) unstall(cam)
                 if (cam.stalled && cam.ip !in marked) cam.tile.foreground?.mutate()?.alpha = if (blink) 255 else 0
             }
             main.postDelayed(this, 500)
         }
+    }
+
+    /** A jerk (pause 1–3 s, the picture moved on by itself): the same flashing yellow for 3 s, no reconnect, not counted. */
+    private fun jerk(cam: Cam, p: ExoPlayer) {
+        if (cam.player !== p || cam.stalled) return
+        android.util.Log.d("events", "jerk ${cam.name}")
+        cam.stalled = true
+        cam.stalledAt = SystemClock.uptimeMillis()
+        cam.tile.foreground = frameOf(cam)
     }
 
     private fun stall(cam: Cam, now: Long) {
