@@ -44,6 +44,11 @@ class TapoControl(private val host: String, private val creds: Creds) {
             JSONObject().put("microphone", JSONObject().put("mute", if (mute) "on" else "off"))))
     }
 
+    /** Restarts the camera (pytapo reboot): its picture is gone for about a minute. */
+    fun reboot() {
+        call("rebootDevice", JSONObject().put("system", JSONObject().put("reboot", "null")))
+    }
+
     /** Saved PTZ positions, stored ON the camera (the Tapo app shows the same ones): (id, name) in the camera's order. */
     fun presets(): List<Pair<String, String>> {
         val p = call("getPresetConfig", JSONObject().put("preset", JSONObject().put("name", JSONArray().put("preset"))))

@@ -55,6 +55,10 @@ class MainActivity : Activity() {
         var clip: Clip? = null // a hub recording is playing instead of live
         var live = false // first frame shown (or gave up) — the start-up spinner waits for every camera
         var battery = false // sleeps in the grid (BATTERY_MODELS)
+        @Volatile var lastFrame = 0L // uptime of the newest live frame of this player; 0 = none yet
+        var stalled = false // picture stood still > 5 s: flashing yellow frame until the new stream shows frames (min 3 s)
+        var stalledAt = 0L
+        val stalls = ArrayDeque<Long>() // when it stalled, for "keeps freezing"
     }
 
     private var scanning = false // network scan still running
@@ -100,6 +104,9 @@ class MainActivity : Activity() {
             full?.let { c -> c.control?.let { pos.open(c.name, it) } ?: note("⚠  No connection to ${c.name}") }
         }
         findViewById<View>(R.id.dockSaved).setOnClickListener { hideDock(); gal.open() }
+        findViewById<View>(R.id.dockReboot).setOnClickListener { full?.let { askReboot(it) } }
+        findViewById<View>(R.id.dockNo).setOnClickListener { dockAsk(false); findViewById<View>(R.id.dockReboot).requestFocus() }
+        findViewById<View>(R.id.dockYes).setOnClickListener { hideDock(); full?.let { reboot(it) } }
         bg.execute { trim() }
         findViewById<TextView>(R.id.dockHints).text = hints("◀ ▶" to "choose", "OK" to "do it", "BACK" to "close")
         val prefs = getSharedPreferences("tapo", MODE_PRIVATE)
@@ -258,11 +265,12 @@ class MainActivity : Activity() {
             cam.mac = info?.optString("mac")?.takeIf { it.isNotEmpty() } ?: prefs.getString("mac_$ip", "")!!
             cam.battery = (info?.optString("device_model")?.takeIf { it.isNotEmpty() } ?: prefs.getString("model_$ip", "")) in BATTERY_MODELS
             cams += cam
+            t.foreground = frameOf(cam) // a new page: no yellow left over from the old one
             t.isFocusable = true
             t.setOnClickListener { if (full == null) openFull(cam) }
             gridPlay(cam)
         }
-        tiles.drop(shown.size).forEach { it.isFocusable = false; it.getChildAt(1).visibility = View.GONE }
+        tiles.drop(shown.size).forEach { it.isFocusable = false; it.getChildAt(1).visibility = View.GONE; it.foreground = getDrawable(R.drawable.focus) }
         tiles[0].requestFocus()
         pageLabel()
     }
@@ -271,6 +279,7 @@ class MainActivity : Activity() {
     private fun gridPlay(cam: Cam) {
         if (!cam.battery || cam.ip in marked) return play(cam, hd = false)
         cam.player?.release(); cam.player = null
+        unstall(cam) // asleep: nothing to watch
         // drop its last frame (keep_content_on_player_reset would leave an old picture that looks live)
         cam.view.player = null; cam.view.setKeepContentOnPlayerReset(false); cam.view.setKeepContentOnPlayerReset(true)
         cam.label.text = tagOf(cam.name); cam.label.visibility = View.VISIBLE
@@ -320,6 +329,7 @@ class MainActivity : Activity() {
                     findViewById<TextView>(R.id.clipTitle).text = "⚠  Recording failed: ${error.cause?.message ?: error.message}"
                     return
                 }
+                if (cam.player === p) unstall(cam) // the error label + its own retry take over from the yellow frame
                 cam.live = true // gave up for now: don't keep the start-up spinner waiting on this camera
                 liveCheck()
                 // A refused password counts toward the camera's lockout: wait long before trying again.
@@ -330,12 +340,16 @@ class MainActivity : Activity() {
                 main.postDelayed({ if (cam.player === p) { if (cam === full) play(cam, hd = true) else gridPlay(cam) } }, if (refused) 600_000L else 30_000L)
             }
         })
+        // every live frame about to be shown (playback thread): the stall watchdog compares against it
+        if (clip == null) p.setVideoFrameMetadataListener { _, _, _, _ -> if (cam.player === p) cam.lastFrame = SystemClock.uptimeMillis() }
         p.addAnalyticsListener(androidx.media3.exoplayer.util.EventLogger("cam-${cam.ip}"))
         p.setMediaSource(source)
         p.playWhenReady = clip == null // a recording starts paused; showClipBar() presses play
         p.prepare()
         cam.view.player = p
         cam.player = p
+        // only now: until cam.player = p the old player's frames still counted (seen: a needless 2nd reconnect)
+        cam.lastFrame = 0L // the watchdog waits for this player's first frame
         old?.release()
         if (clip != null) clipLabel(cam)
     }
@@ -426,11 +440,11 @@ class MainActivity : Activity() {
 
     private fun openFull(cam: Cam) {
         full = cam
-        cams.filter { it !== cam }.forEach { it.player?.release(); it.player = null }
+        cams.filter { it !== cam }.forEach { it.player?.release(); it.player = null; unstall(it) }
         listOf(R.id.tile0, R.id.tile1, R.id.tile2, R.id.tile3).map { findViewById<View>(it) }
             .forEach { it.visibility = if (it === cam.tile) View.VISIBLE else View.GONE }
         findViewById<View>(if (cam.tile.parent === findViewById<View>(R.id.row0)) R.id.row1 else R.id.row0).visibility = View.GONE
-        cam.tile.foreground = null // no blue focus frame in full screen
+        cam.tile.foreground = frameOf(cam) // no blue focus frame in full screen (red / yellow still show)
         pageLabel()
         play(cam, hd = true)
     }
@@ -445,7 +459,7 @@ class MainActivity : Activity() {
         findViewById<View>(R.id.clipBar).visibility = View.GONE
         full = null
         pageLabel()
-        cam.tile.foreground = getDrawable(R.drawable.focus)
+        cam.tile.foreground = frameOf(cam)
         wakeFrame()
         listOf(R.id.row0, R.id.row1, R.id.tile0, R.id.tile1, R.id.tile2, R.id.tile3).forEach { findViewById<View>(it).visibility = View.VISIBLE }
         cams.forEach { gridPlay(it) }
@@ -455,7 +469,7 @@ class MainActivity : Activity() {
     // The blue frame on the grid fades out after 5 s without a key press; any key brings it straight back.
     private var frameAnim: android.animation.ValueAnimator? = null
     private fun frame(alpha: Int) = listOf(R.id.tile0, R.id.tile1, R.id.tile2, R.id.tile3).forEach { id ->
-        if (cams.any { it.tile.id == id && it.ip in marked }) return@forEach // a red event frame never fades
+        if (cams.any { it.tile.id == id && (it.ip in marked || it.stalled) }) return@forEach // red / yellow frames never fade
         findViewById<View>(id).apply { foreground?.mutate()?.alpha = alpha; invalidate() }
     }
     private val fadeFrame = Runnable {
@@ -584,10 +598,10 @@ class MainActivity : Activity() {
             .setInterpolator(android.view.animation.DecelerateInterpolator()).withEndAction(null).start()
     }
 
-    /** A short message in the status card (no spinner) that goes away by itself after 2.5 s. */
-    private fun note(msg: String, icon: Int = 0) {
+    /** A short message in the status card (no spinner) that goes away by itself after 2.5 s (or [ms]). */
+    private fun note(msg: String, icon: Int = 0, ms: Long = 2_500) {
         status(msg, icon = icon)
-        main.postDelayed({ if (findViewById<TextView>(R.id.status).text.toString() == msg) status(null) }, 2_500)
+        main.postDelayed({ if (findViewById<TextView>(R.id.status).text.toString() == msg) status(null) }, ms)
     }
 
     // ---------- dock: screenshot + record (long-press OK in full-screen live) ----------
@@ -595,6 +609,7 @@ class MainActivity : Activity() {
 
     private fun showDock() {
         findViewById<TextView>(R.id.dockRec).text = if (rec == null) "Record" else "Stop"
+        dockAsk(false)
         dock.visibility = View.VISIBLE
         findViewById<View>(R.id.dockShot).requestFocus()
         val cam = full ?: return
@@ -664,16 +679,91 @@ class MainActivity : Activity() {
         if (ip == null) marked.clear() else marked += ip
         // a battery cam in the grid wakes for its event and goes back to sleep when the event is over
         cams.filter { it.battery && it !== full && (it.ip in was) != (it.ip in marked) }.forEach { gridPlay(it) }
-        cams.forEach { // full screen: no frame, except red during an event (boss 2026-11-21)
-            it.tile.foreground = if (it.ip in marked) getDrawable(R.drawable.event_frame) else if (it === full) null else getDrawable(R.drawable.focus)
-        }
+        cams.forEach { it.tile.foreground = frameOf(it) }
         if (ip == null) wakeFrame() // the blue frames are back: let them fade again
+    }
+
+    /** A tile's frame: red = event (wins), yellow = picture stuck, blue focus in the grid, none in full screen (boss 2026-11-21). */
+    private fun frameOf(c: Cam) = when {
+        c.ip in marked -> getDrawable(R.drawable.event_frame)
+        c.stalled -> getDrawable(R.drawable.stall_frame)
+        c === full -> null
+        else -> getDrawable(R.drawable.focus)
+    }
+
+    private fun unstall(c: Cam) {
+        if (!c.stalled) return
+        c.stalled = false
+        c.tile.foreground = frameOf(c)
+    }
+
+    // ---------- stall warning (boss 2026-11-30) ----------
+    // No new live frame for 5 s → flashing YELLOW frame (grid and full screen) + the stream is opened again.
+    // The 3rd time within a minute → the status card says so. A sleeping battery cam has no player, so it never counts.
+    // shortcut: only watches after a player's first frame; a stream that never starts is left to onPlayerError's retry.
+    private var blink = false
+    private val watchdog = object : Runnable {
+        override fun run() {
+            val now = SystemClock.uptimeMillis()
+            blink = !blink
+            cams.toList().forEach { cam ->
+                val p = cam.player
+                if (p != null && cam.clip == null && p.playerError == null && cam.lastFrame > 0 && now - cam.lastFrame > 5_000) stall(cam, now)
+                // back: frames flow again — the yellow stays at least 3 s, a quick reconnect would hide it (seen: 0.6 s)
+                if (cam.stalled && cam.lastFrame > 0 && now - cam.stalledAt > 3_000) unstall(cam)
+                if (cam.stalled && cam.ip !in marked) cam.tile.foreground?.mutate()?.alpha = if (blink) 255 else 0
+            }
+            main.postDelayed(this, 500)
+        }
+    }
+
+    private fun stall(cam: Cam, now: Long) {
+        android.util.Log.d("events", "stall ${cam.name}: no new picture for ${now - cam.lastFrame} ms — reconnecting")
+        cam.stalled = true
+        cam.stalledAt = now
+        cam.tile.foreground = frameOf(cam)
+        while (cam.stalls.isNotEmpty() && now - cam.stalls.first() > 60_000) cam.stalls.removeFirst()
+        cam.stalls.addLast(now)
+        if (cam.stalls.size >= 3) {
+            cam.stalls.clear()
+            note("⚠  ${tagOf(cam.name)} keeps freezing — weak Wi-Fi? Try Reboot", ms = 8_000)
+        }
+        if (cam === full) play(cam, hd = true) else gridPlay(cam) // play() resets lastFrame: the next 5 s start at its first frame
     }
 
     private fun hideDock() {
         if (dock.visibility != View.VISIBLE) return
         dock.visibility = View.GONE
+        dockAsk(false)
         full?.tile?.requestFocus()
+    }
+
+    /** The dock's "Are you sure?" row (instead of its buttons) — in the dock, never a pop-up over the picture (boss 2026-11-30). */
+    private fun dockAsk(on: Boolean) {
+        findViewById<View>(R.id.dockRow).visibility = if (on) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.dockAsk).visibility = if (on) View.VISIBLE else View.GONE
+        findViewById<TextView>(R.id.dockHints).text = hints("◀ ▶" to "choose", "OK" to "do it", "BACK" to if (on) "cancel" else "close")
+    }
+
+    private fun askReboot(cam: Cam) {
+        findViewById<TextView>(R.id.dockQ).text = "Reboot ${tagOf(cam.name)}?  The picture is gone for about a minute."
+        dockAsk(true)
+        findViewById<View>(R.id.dockNo).requestFocus() // Cancel first: a reboot can't be undone
+    }
+
+    /** Restarts the camera itself (TapoControl.reboot); the stream drops and the usual retry brings it back. */
+    private fun reboot(cam: Cam) {
+        val ctl = cam.control ?: run { note("⚠  No connection to ${cam.name}"); return }
+        val tag = tagOf(cam.name)
+        status("Rebooting $tag…", busy = true)
+        val t0 = SystemClock.uptimeMillis()
+        bg.execute {
+            val err = runCatching { ctl.reboot() }.exceptionOrNull()
+            android.util.Log.d("events", "reboot $tag: ${err?.message ?: "ok"}")
+            main.postDelayed({ // the spinner card stays at least 2.5 s
+                note(err?.let { "⚠  Reboot $tag: ${it.message}" } ?: "✓  $tag is restarting — back in about a minute", ms = 6_000)
+            }, maxOf(0L, 2_500L - (SystemClock.uptimeMillis() - t0)))
+        }
     }
 
     private val stamp = SavedFiles.stamp()
@@ -824,10 +914,11 @@ class MainActivity : Activity() {
         super.onStop()
         inFront = false
         main.removeCallbacks(eventPoll)
+        main.removeCallbacks(watchdog)
         endEventMode()
         stopRec()
         gal.hideNow()
-        cams.forEach { it.player?.release(); it.player = null }
+        cams.forEach { it.player?.release(); it.player = null; unstall(it) }
     }
 
     override fun onStart() {
@@ -835,6 +926,8 @@ class MainActivity : Activity() {
         inFront = true
         main.removeCallbacks(eventPoll)
         main.postDelayed(eventPoll, 5_000)
+        main.removeCallbacks(watchdog)
+        main.post(watchdog)
         wakeFrame()
         val f = full
         if (f != null) play(f, hd = true) else cams.forEach { gridPlay(it) }

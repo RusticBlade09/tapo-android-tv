@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Flashing YELLOW border (boss 2026-11-30) on a camera whose picture stopped moving > 5 s (MainActivity.watchdog). Red = events only. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <stroke android:width="4dp" android:color="#FDD835" />
+</shape>

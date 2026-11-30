@@ -252,17 +252,29 @@
         android:paddingVertical="14dp"
         android:visibility="gone">
 
-        <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content">
+        <LinearLayout android:id="@+id/dockRow" android:layout_width="wrap_content" android:layout_height="wrap_content">
             <TextView android:id="@+id/dockShot" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_shot" android:text="Screenshot" />
             <TextView android:id="@+id/dockRec" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_rec" android:text="Record" />
             <!-- the camera's own microphone; shows its state, OK flips it -->
             <TextView android:id="@+id/dockMic" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_mic" android:text="Mic" />
-            <!-- neighbour cameras: an event on one shows them all side by side in the grid -->
-            <TextView android:id="@+id/dockLink" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_link" android:text="Neighbours" />
+            <!-- neighbour cameras: hidden on the TV since chat 10 (events no longer show the group); makes room for Reboot.
+                 The PC still uses the setting. Put back = remove android:visibility. -->
+            <TextView android:id="@+id/dockLink" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_link" android:text="Neighbours" android:visibility="gone" />
             <!-- saved PTZ positions (stored on the camera): OK = turn there, hold OK = edit -->
             <TextView android:id="@+id/dockPos" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_pos" android:text="Positions" />
             <!-- saved screenshots + videos on the box: show, play, delete -->
             <TextView android:id="@+id/dockSaved" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_saved" android:text="Saved" />
+            <!-- restart the camera (asks first, right here in the dock) -->
+            <TextView android:id="@+id/dockReboot" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_reboot" android:text="Reboot" />
+        </LinearLayout>
+
+        <!-- "Are you sure?" for Reboot camera: in the dock, not a pop-up over the picture; Cancel is focused first -->
+        <LinearLayout android:id="@+id/dockAsk" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:visibility="gone">
+            <TextView android:id="@+id/dockQ" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginHorizontal="12dp" android:fontFamily="sans-serif-medium" android:textColor="#FFF" android:textSize="26sp" />
+            <TextView android:id="@+id/dockNo" style="@style/DockButton" android:text="Cancel" />
+            <TextView android:id="@+id/dockYes" style="@style/DockButton" android:text="Yes, reboot" />
         </LinearLayout>
 
         <TextView
