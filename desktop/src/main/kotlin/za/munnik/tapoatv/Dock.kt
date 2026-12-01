@@ -112,36 +112,38 @@ class Side {
 }
 
 /**
- * The dock on a big camera — hold Enter (TV: hold OK) or right-click: Screenshot · Record · Mic · Neighbours · Positions · Saved.
+ * The dock on a big camera — hold Enter (TV: hold OK) or right-click: Screenshot · Record · Mic · Neighbours · Positions · Saved · Reboot.
  * Same buttons and rules as the TV dock (README "Dock", "Saved positions v3", "Saved files gallery", "Neighbour cameras").
  */
 class Dock(
     private val prefs: Preferences,
     private val busy: (String?) -> Unit,
-    private val say: (String) -> Unit,
+    private val sayFor: (String, Long) -> Unit, // a note in the status card for that many ms
     private val allCams: () -> List<Cam>,
     private val playFile: (File, Clip, String) -> Unit,
 ) {
     val shown = mutableStateOf(false)
     val sel = mutableStateOf(0)
+    val asking = mutableStateOf(false) // the dock shows "Reboot C1?  [Cancel] [Yes, reboot]" instead of its buttons
+    val askSel = mutableStateOf(0) // 0 = Cancel (first: a reboot can't be undone), 1 = Yes
     val side = Side()
     val photo = mutableStateOf<Pair<ImageBitmap, String>?>(null) // a saved photo filling the screen
     val micMuted = mutableStateOf<Boolean?>(null)
     var cam: Cam? = null
 
-    /** Anything of the dock on screen: events must not jump the camera then (TV rule). */
-    val busyNow get() = shown.value || side.shown.value || photo.value != null
+    private fun say(s: String, ms: Long = 2_500) = sayFor(s, ms)
 
     fun open(c: Cam) {
-        cam = c; sel.value = 0; shown.value = true; micMuted.value = null
+        cam = c; sel.value = 0; asking.value = false; shown.value = true; micMuted.value = null
         bg { val m = runCatching { c.control.micMuted() }.getOrNull(); ui { micMuted.value = m } } // the camera's own setting, asked fresh
     }
 
     fun key(k: Key): Boolean {
+        val s = if (asking.value) askSel else sel
         when (k) {
-            Key.DirectionLeft -> sel.value = maxOf(0, sel.value - 1)
-            Key.DirectionRight -> sel.value = minOf(5, sel.value + 1)
-            Key.Escape, Key.Backspace -> shown.value = false
+            Key.DirectionLeft -> s.value = maxOf(0, s.value - 1)
+            Key.DirectionRight -> s.value = minOf(if (asking.value) 1 else 6, s.value + 1)
+            Key.Escape, Key.Backspace -> { asking.value = false; shown.value = false } // TV: Back = cancel + close
             else -> return false
         }
         return true
@@ -149,6 +151,9 @@ class Dock(
 
     fun doIt(i: Int = sel.value) {
         val c = cam ?: return
+        if (asking.value) return answer(askSel.value == 1)
+        // "Are you sure?" IN the dock, never a pop-up over the picture (boss 2026-11-30); Cancel chosen first
+        if (i == 6) { asking.value = true; askSel.value = 0; return }
         shown.value = false
         when (i) {
             0 -> shot(c)
@@ -157,6 +162,22 @@ class Dock(
             3 -> neighbours(c)
             4 -> positions(c)
             5 -> saved()
+        }
+    }
+
+    fun answer(yes: Boolean) {
+        asking.value = false
+        if (!yes) { sel.value = 6; return } // back to the dock's buttons, on Reboot
+        shown.value = false
+        cam?.let(::reboot)
+    }
+
+    /** Restarts the camera itself (TapoControl.reboot): its stream drops and the usual retry brings it back in about a minute. */
+    private fun reboot(c: Cam) {
+        val tag = tagOf(c.name)
+        slow("Rebooting $tag…", { runCatching { c.control.reboot() }.exceptionOrNull() }) { err ->
+            log("reboot $tag: ${err?.message ?: "ok"}")
+            say(err?.let { "⚠  Reboot $tag: ${it.message}" } ?: "✓  $tag is restarting — back in about a minute", 6_000)
         }
     }
 
@@ -350,22 +371,29 @@ fun DockBar(d: Dock, c: Cam, m: Modifier) {
         Column(Modifier.background(PANEL_BG.copy(alpha = 0.95f), RoundedCornerShape(16.dp)).border(1.dp, BLUE_D.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
             .padding(horizontal = 20.dp, vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             val mic = d.micMuted.value
-            val buttons = listOf("ic_dock_shot.xml" to "Screenshot", "ic_dock_rec.xml" to if (c.recAt.value != 0L) "Stop" else "Record",
+            val asking = d.asking.value
+            val buttons = if (asking) listOf(null to "Cancel", null to "Yes, reboot")
+            else listOf("ic_dock_shot.xml" to "Screenshot", "ic_dock_rec.xml" to if (c.recAt.value != 0L) "Stop" else "Record",
                 (if (mic == true) "ic_dock_mic_off.xml" else "ic_dock_mic.xml") to when (mic) { true -> "Mic off"; false -> "Mic on"; null -> "Mic …" },
-                "ic_dock_link.xml" to "Neighbours", "ic_dock_pos.xml" to "Positions", "ic_dock_saved.xml" to "Saved")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { // PC: smaller than the TV (boss 2026-11-25: you click with a mouse here)
+                "ic_dock_link.xml" to "Neighbours", "ic_dock_pos.xml" to "Positions", "ic_dock_saved.xml" to "Saved", "ic_dock_reboot.xml" to "Reboot")
+            val chosen = if (asking) d.askSel.value else d.sel.value
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { // PC: smaller than the TV (boss 2026-11-25: mouse)
+                if (asking) BasicText("Reboot ${tagOf(c.name)}?  The picture is gone for about a minute.   ", style = TextStyle(Color.White, 18.sp))
                 buttons.forEachIndexed { i, (icon, text) ->
-                    Row(Modifier.background(if (i == d.sel.value) BLUE_D else TILE, RoundedCornerShape(10.dp))
-                        .combinedClickable { d.sel.value = i; d.doIt(i) }.padding(horizontal = 12.dp, vertical = 7.dp),
+                    Row(Modifier.background(if (i == chosen) BLUE_D else TILE, RoundedCornerShape(10.dp))
+                        .combinedClickable { if (asking) { d.askSel.value = i; d.answer(i == 1) } else { d.sel.value = i; d.doIt(i) } }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Image(painterResource(icon), null, Modifier.size(24.dp))
-                        Spacer(Modifier.width(8.dp))
+                        if (icon != null) {
+                            Image(painterResource(icon), null, Modifier.size(24.dp))
+                            Spacer(Modifier.width(8.dp))
+                        }
                         BasicText(text, style = TextStyle(Color.White, 18.sp))
                     }
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Hints("◀ ▶" to "choose", "Enter" to "do it", "Esc" to "close", size = 15) // in step with the smaller PC buttons
+            Hints("◀ ▶" to "choose", "Enter" to "do it", "Esc" to if (asking) "cancel" else "close", size = 15) // in step with the smaller PC buttons
         }
     }
 }

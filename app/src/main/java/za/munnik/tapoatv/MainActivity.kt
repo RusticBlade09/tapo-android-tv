@@ -39,13 +39,6 @@ import java.util.concurrent.Executors
 /** Settings shared with the other devices (started once the password hash is known). */
 var sync: SettingsSync? = null
 
-/** Grid tag top-right (boss 2026-11-28): "CAMERA 3" → "C3"; any other name stays as it is. */
-/** Battery cams (boss 2026-11-28): asleep in the grid, live only when opened or on an event — streaming drains them. */
-// shortcut: known Tapo battery/solar models by name; add a model here when the boss gets a new one
-val BATTERY_MODELS = setOf("C400", "C402", "C410", "C420", "C425", "C460", "C660", "D230", "D235")
-
-fun tagOf(name: String) = Regex("""(?i)^camera\s*(\d+)$""").find(name.trim())?.let { "C" + it.groupValues[1] } ?: name
-
 class MainActivity : Activity() {
     private class Cam(val ip: String, val tile: FrameLayout, val view: PlayerView, val label: TextView) {
         var player: ExoPlayer? = null

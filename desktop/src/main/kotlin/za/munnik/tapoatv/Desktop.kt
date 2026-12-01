@@ -78,13 +78,20 @@ private val CARD = Color(0xFF202124)
 
 private val BLUE = Color(0xFF1E88E5) // the TV's focus frame
 private val RED = Color(0xFFE53935) // the TV's event frame
+private val YELLOW = Color(0xFFFDD835) // picture stuck / jerked (boss 2026-11-30: yellow, orange is too close to red)
+
+/** Flips every 500 ms: a yellow (stuck picture) frame flashes on and off, like the TV's. */
+private val blink = mutableStateOf(true)
 
 /** Our own event icons (hub code → file), most specific code wins. Same drawings as the TV. */
 private val EVENT_ICONS = mapOf(6 to "ic_ev_person.xml", 9 to "ic_ev_pet.xml", 8 to "ic_ev_vehicle.xml",
     2 to "ic_ev_motion.xml", 4 to "ic_ev_line.xml", 19 to "ic_ev_tamper.xml")
 
-/** A short message in the status card that goes away by itself after 2.5 s (TV: note()). */
-private class Note(val text: String, val icon: String? = null)
+/** A short message in the status card that goes away by itself after 2.5 s, or [ms] (TV: note()). */
+private class Note(val text: String, val icon: String? = null, val ms: Long = 2_500)
+
+/** A clock for gaps between frames (never jumps when Windows sets its time). */
+private fun ms() = System.nanoTime() / 1_000_000
 
 /**
  * One copy only. The HomeBase keeps ONE login per device: a 2nd TapoATV on this PC logs the 1st out, and events arrive late
@@ -122,20 +129,23 @@ fun main() {
         log("setting from another device: $k = $v")
     }.apply { prefs.keys().forEach { k -> seed(k, prefs.get(k, "")) }; start() }
     // the dock on a big camera (hold Enter / right-click): screenshot, record, mic, neighbours, positions, saved — Dock.kt
-    val dock = Dock(prefs, { status.value = it }, { note.value = Note(it) }, { cams.toList() }) { file, clip, cam ->
+    val dock = Dock(prefs, { status.value = it }, { t, ms -> note.value = Note(t, ms = ms) }, { cams.toList() }) { file, clip, cam ->
         full.value?.let { c -> rec.playFile(file, clip, cam) { muted -> c.sound = !muted } }
     }
-    var eventCam: Cam? = null // a camera an event opened big: back to the grid 30 s after its last event (TV)
     var enterDown = false // Enter acts on release (short) or on its first key repeat (held = the TV's "hold OK")
     var enterHeld = false
-    fun open(c: Cam) { full.value = c; c.sound = true }
+    // Battery cams (C660…) sleep in the grid — black with their tag, no stream — and are live only when opened big or during
+    // their event (boss 2026-11-28: streaming drains the battery). Every other camera always streams.
+    fun settle() = cams.toList().forEach { c -> if (c.battery && c.markAt.value == 0L && full.value !== c) c.sleep() else c.wake() }
+    fun open(c: Cam) { full.value = c; c.sound = true; settle() }
     fun close(c: Cam) {
         if (c.recAt.value != 0L) dock.stopRec(c) // TV: leaving full screen stops a recording
         dock.shown.value = false; dock.side.shown.value = false
         rec.closeAll(); full.value = null; c.sound = false
+        settle()
     }
     fun recordings(c: Cam) = rec.open(c.name, c.mac) { muted -> c.sound = !muted }
-    fun touched() { wake.value++; eventCam = null; cams.forEach { it.markAt.value = 0L } } // like the TV: any key = the boss took over
+    fun touched() { wake.value++; cams.forEach { it.markAt.value = 0L }; settle() } // like the TV: any key = the boss took over
 
     fun shortEnter(f: Cam?) {
         when {
@@ -188,27 +198,21 @@ fun main() {
         }
     }
 
-    // An event: red frame on that camera (grid AND full screen; until 30 s after its last event or a key) + the card, and (TV)
-    // a camera WITHOUT neighbours opens big; neighbours stay side by side in the grid. Never interrupts the boss: a recording
-    // playing, a panel, the dock, a video being recorded, or that camera already big.
+    // An event: NO camera goes big by itself (boss 2026-11-28: "ons sal self kliek"). In the grid that camera gets a red frame
+    // (a sleeping battery cam wakes in its tile) until 30 s after its last event or a key, + the card. A camera the boss has
+    // open big: only the card, his view is left alone (TV chat 10).
     fun onEvent(mac: String, codes: List<Int>) {
         val norm = { s: String -> s.uppercase().filter { it.isLetterOrDigit() } }
         val c = cams.firstOrNull { norm(it.mac) == norm(mac) } ?: return
-        val at = System.currentTimeMillis()
-        c.markAt.value = at
-        if (prefs.get("near_${c.ip}", "").isBlank() && full.value !== c && !rec.isOpen && rec.playing.value == null && !dock.busyNow &&
-            cams.none { it.recAt.value != 0L }) {
-            full.value?.let { it.sound = false }
-            open(c)
-            eventCam = c
+        if (full.value == null) {
+            val at = System.currentTimeMillis()
+            c.markAt.value = at
+            settle()
+            Thread {
+                Thread.sleep(30_000)
+                SwingUtilities.invokeLater { if (c.markAt.value == at) { c.markAt.value = 0L; settle() } }
+            }.apply { isDaemon = true }.start()
         }
-        Thread {
-            Thread.sleep(30_000)
-            if (c.markAt.value == at) {
-                c.markAt.value = 0L
-                SwingUtilities.invokeLater { if (eventCam === c && full.value === c) { eventCam = null; close(c) } } // back to the grid
-            }
-        }.apply { isDaemon = true }.start()
         val icon = codes.sortedDescending().firstNotNullOfOrNull { EVENT_ICONS[it] }
         note.value = Note((if (icon == null) "●  " else "") + "${eventWhat(codes)}  ·  ${c.name}", icon)
         log("event ${eventWhat(codes)} on ${c.name}")
@@ -221,7 +225,38 @@ fun main() {
             SwingUtilities.invokeLater { onEvent(mac, codes) }
         }
     }
-    Thread { findCameras(prefs, creds, cams, status, { rec.hub = it }, ::onEvent) }.start()
+    Thread { findCameras(prefs, creds, cams, status, { rec.hub = it }, ::onEvent, ::settle) }.start()
+
+    // Stuck picture (boss 2026-11-30, TV chat 11): no new frame SHOWN for 3 s → flashing yellow frame (grid and full screen) +
+    // the stream is opened again; the 3rd time within a minute → the status card. A jerk (Cam.show) flashes yellow only.
+    // The yellow stays at least 3 s and goes once frames flow again. shortcut: only watches after a stream's first frame;
+    // one that never starts is left to Cam.play()'s own retry (its error text shows).
+    fun stall(c: Cam, now: Long) {
+        log("stall ${c.name}: no new picture for ${now - c.lastFrame} ms — reconnecting")
+        c.stalled.value = true
+        c.stalledAt = now
+        while (c.stalls.isNotEmpty() && now - c.stalls.first() > 60_000) c.stalls.removeFirst()
+        c.stalls.addLast(now)
+        if (c.stalls.size >= 3) {
+            c.stalls.clear()
+            note.value = Note("⚠  ${tagOf(c.name)} keeps freezing — weak Wi-Fi? Try Reboot", ms = 8_000)
+        }
+        c.play() // a new stream; lastFrame waits for its first frame
+    }
+    Thread {
+        while (true) {
+            Thread.sleep(500)
+            SwingUtilities.invokeLater {
+                val now = ms()
+                blink.value = !blink.value
+                cams.toList().forEach { c ->
+                    if (c.on && c.error.value == null && c.lastFrame > 0 && now - c.lastFrame > 3_000) stall(c, now)
+                    if (c.stalled.value && (c.error.value != null ||
+                            (c.lastFrame > 0 && now - c.lastFrame < 1_000 && now - c.stalledAt > 3_000))) c.stalled.value = false
+                }
+            }
+        }
+    }.apply { isDaemon = true }.start()
 
     application {
         // Opens as a (maximized) window; F11 = full screen like the TV, no title bar. F11 again, or Esc in the grid = window.
@@ -248,14 +283,14 @@ fun main() {
             var frameOn by remember { mutableStateOf(true) }
             LaunchedEffect(wake.value) { frameOn = true; delay(5_000); frameOn = false } // TV: grid frame fades after 5 s
             val frameAlpha by animateFloatAsState(if (frameOn) 1f else 0f, tween(800))
-            LaunchedEffect(note.value) { val n = note.value ?: return@LaunchedEffect; delay(2_500); if (note.value === n) note.value = null }
+            LaunchedEffect(note.value) { val n = note.value ?: return@LaunchedEffect; delay(n.ms); if (note.value === n) note.value = null }
 
             Box(Modifier.fillMaxSize().background(BG)) {
                 val f = full.value
                 // full screen: no blue frame; red only during an event (boss 2026-11-21, like the TV)
                 // click = recordings panel open / shut (or pause a recording); double-click = back (recording → live → grid)
                 // right-click = the dock (TV: hold OK)
-                if (f != null) Tile(f, Modifier.fillMaxSize().rightClick { if (!rec.isOpen && rec.playing.value == null) dock.open(f) }, ContentScale.Fit, null, {
+                if (f != null) Tile(f, Modifier.fillMaxSize().rightClick { if (!rec.isOpen && rec.playing.value == null) dock.open(f) }, ContentScale.Fit, null, false, {
                     touched()
                     val p = rec.playing.value
                     when {
@@ -286,7 +321,7 @@ fun main() {
                             val c = cams.getOrNull(i)
                             val m = Modifier.weight(1f).fillMaxHeight().padding(1.dp)
                             if (c == null) Box(m)
-                            else Tile(c, m, ContentScale.Crop, if (i == focus.value) BLUE.copy(alpha = frameAlpha) else null,
+                            else Tile(c, m, ContentScale.Crop, if (i == focus.value) BLUE.copy(alpha = frameAlpha) else null, true,
                                 { touched(); focus.value = i }) { touched(); focus.value = i; open(c) }
                         }
                     }
@@ -320,9 +355,10 @@ private fun StatusCard(shown: Pair<String, String?>?, m: Modifier) {
 }
 
 @androidx.compose.runtime.Composable
-private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, onClick: () -> Unit, onDoubleClick: () -> Unit) {
+private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, tag: Boolean, onClick: () -> Unit, onDoubleClick: () -> Unit) {
     val border = when {
-        c.markAt.value != 0L -> Modifier.border(4.dp, RED) // event: red, never fades
+        c.markAt.value != 0L -> Modifier.border(4.dp, RED) // event: red, never fades, wins over yellow
+        c.stalled.value -> if (blink.value) Modifier.border(4.dp, YELLOW) else Modifier // picture stuck / jerked: flashes
         focusFrame != null -> Modifier.border(3.dp, focusFrame)
         else -> Modifier
     }
@@ -331,8 +367,9 @@ private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, o
         // camera's date stamp at the top (boss 2026-11-22: "skuif die feeds af om te compensate vir die balk").
         c.frame.value?.let { Image(it, null, Modifier.fillMaxSize(), if (scale == ContentScale.Crop) Alignment.TopCenter else Alignment.Center, scale) }
         Box(Modifier.fillMaxSize().then(border))
-        c.error.value?.let { // like the TV: the name only comes up for an error
-            BasicText("${c.name} — $it", Modifier.align(Alignment.TopEnd).padding(8.dp)
+        // grid: short tag top-right (boss 2026-11-28: "CAMERA 3" → "C3"); full screen clean; an error shows the whole name + why
+        (c.error.value?.let { "${c.name} — $it" } ?: tagOf(c.name).takeIf { tag })?.let {
+            BasicText(it, Modifier.align(Alignment.TopEnd).padding(8.dp)
                 .background(CARD, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
                 style = TextStyle(color = Color.White, fontSize = 18.sp))
         }
@@ -344,9 +381,12 @@ private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, o
  * ones. Up to 4. The hub (model "H…") is not a tile: its event list is polled every second → [onEvent].
  */
 private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>, status: MutableState<String?>,
-                        onHub: (Hub) -> Unit, onEvent: (String, List<Int>) -> Unit) {
+                        onHub: (Hub) -> Unit, onEvent: (String, List<Int>) -> Unit, settle: () -> Unit) {
     val known = prefs.get("cams", "").split(',').filter { it.isNotBlank() }
-    SwingUtilities.invokeLater { add(cams, known.map { Cam(it, prefs.get("name_$it", it), prefs.get("mac_$it", ""), creds) }) }
+    SwingUtilities.invokeLater {
+        add(cams, known.map { Cam(it, prefs.get("name_$it", it), prefs.get("mac_$it", ""), creds, prefs.get("model_$it", "") in BATTERY_MODELS) })
+        settle()
+    }
     if (known.isNotEmpty()) SwingUtilities.invokeLater { status.value = null }
     // First scan on Wi-Fi can find nothing (cold ARP cache vs the 400 ms connect) → once more.
     val savedHub = listOfNotNull(prefs.get("hub", null)) // remembered: a scan can miss it (Wi-Fi), the panel needs it
@@ -356,13 +396,27 @@ private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>
         .toList().filterNotNull() // all logins at once, not one after the other
     val isHub = { t: Triple<String, TapoControl, org.json.JSONObject> -> t.third.optString("device_model").startsWith("H") }
     val hub = all.firstOrNull(isHub)
-    val found = all.filterNot(isHub).take(4) // shortcut: one page of 4, the TV's Dashboards for more cameras come later
+    // grid order = camera name (boss 2026-11-28: C1, C2, C3), not IP. shortcut: plain text order, "CAMERA 10" would come before 2
+    // shortcut: one page of 4, the TV's Dashboards for more cameras come later
+    val found = all.filterNot(isHub).sortedBy { it.third.optString("device_alias", it.first) }.take(4)
     log("logins done: ${found.size} camera(s), hub ${if (hub != null) "found" else "NOT found"}")
+    // A known IP that doesn't answer while its MAC answers at another IP = the camera moved (router reset 2026-11-30): forget it,
+    // or it stays as a dead "ghost" tile next to the real one (TV chat 10).
+    val liveMacs = all.map { it.third.optString("mac").uppercase() }.filter { it.isNotEmpty() }.toSet()
+    val moved = known.filter { ip -> all.none { it.first == ip } && prefs.get("mac_$ip", "").uppercase() in liveMacs }.toSet()
+    moved.forEach { ip -> log("$ip moved to a new IP: forgotten"); listOf("name_", "mac_", "model_").forEach { prefs.remove(it + ip) } }
     prefs.put("cams", found.joinToString(",") { it.first })
-    found.forEach { (ip, _, info) -> prefs.put("name_$ip", info.optString("device_alias", ip)); prefs.put("mac_$ip", info.optString("mac")) }
+    found.forEach { (ip, _, info) ->
+        prefs.put("name_$ip", info.optString("device_alias", ip)); prefs.put("mac_$ip", info.optString("mac"))
+        prefs.put("model_$ip", info.optString("device_model"))
+    }
     SwingUtilities.invokeLater {
-        found.forEach { (ip, _, info) -> cams.firstOrNull { it.ip == ip }?.mac = info.optString("mac") }
-        add(cams, found.map { (ip, _, info) -> Cam(ip, info.optString("device_alias", ip), info.optString("mac"), creds) })
+        cams.filter { it.ip in moved }.forEach { it.release(); cams.remove(it) }
+        found.forEach { (ip, _, info) ->
+            cams.firstOrNull { it.ip == ip }?.let { c -> c.mac = info.optString("mac"); c.battery = info.optString("device_model") in BATTERY_MODELS }
+        }
+        add(cams, found.map { (ip, _, info) -> Cam(ip, info.optString("device_alias", ip), info.optString("mac"), creds, info.optString("device_model") in BATTERY_MODELS) })
+        settle()
         status.value = if (cams.isEmpty()) "No camera found" else null
     }
     val camIps = found.map { it.first }.toSet()
@@ -410,9 +464,11 @@ private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>
     }
 }
 
-/** Adds the cameras not shown yet (by IP), up to 4 tiles, and starts them in the grid. */
+/** Adds the cameras not shown yet (by IP), up to 4 tiles, in name order. settle() starts them (battery cams stay asleep). */
 private fun add(cams: MutableList<Cam>, new: List<Cam>) {
-    new.filter { n -> cams.none { it.ip == n.ip } }.take(4 - cams.size).forEach { cams += it; it.play() }
+    new.filter { n -> cams.none { it.ip == n.ip } }.take(4 - cams.size).forEach { cams += it }
+    val sorted = cams.sortedBy { it.name }
+    if (sorted != cams.toList()) { cams.clear(); cams.addAll(sorted) }
 }
 
 /** Settings shared with the other devices (set in main). */
@@ -428,17 +484,35 @@ internal fun log(s: String) = println("tapo +${System.currentTimeMillis() - t0} 
  * One camera: a decode thread (TapoStream → FFmpeg → Compose frames). On the PC always the HD stream, also in the grid
  * (boss 2026-11-21; the TV uses VGA there), so full screen is instant: it only switches [sound] on.
  */
-class Cam(val ip: String, val name: String, @Volatile var mac: String, private val creds: Creds) {
+class Cam(val ip: String, val name: String, @Volatile var mac: String, private val creds: Creds,
+          @Volatile var battery: Boolean = false) { // battery = sleeps in the grid (BATTERY_MODELS)
     val frame = mutableStateOf<ImageBitmap?>(null)
     val markAt = mutableStateOf(0L) // ≠ 0 = event: red frame (time it was set, so an older 30 s timer can't clear a newer one)
     val error = mutableStateOf<String?>(null)
     val control = TapoControl(ip, creds)
     val recAt = mutableStateOf(0L) // ≠ 0 = this camera is being recorded to a file (dock → Record), since then
     @Volatile private var gen = 0
+    @Volatile var on = false // streaming (a sleeping battery cam is not)
+    @Volatile var lastFrame = 0L // ms() of this stream's newest SHOWN frame (after the jitter buffer); 0 = none yet
+    @Volatile private var firstFrame = 0L // a new stream pauses now and then in its first seconds
+    val stalled = mutableStateOf(false) // flashing yellow frame: stuck 3 s (reconnected) or jerked > 1 s
+    @Volatile var stalledAt = 0L
+    val stalls = ArrayDeque<Long>() // when it got stuck, for "keeps freezing" (UI thread only)
 
     @Volatile var sound = false // full screen = this camera's sound; the grid stays silent, like the TV
 
+    fun wake() { if (!on) play() }
+
+    /** Battery cam asleep in the grid: no stream, no old picture (it would look live), just its tag on black. */
+    fun sleep() {
+        if (!on) return
+        release()
+        frame.value = null; error.value = null; stalled.value = false
+    }
+
     fun play() {
+        on = true
+        lastFrame = 0L
         val my = ++gen
         Thread {
             while (my == gen) {
@@ -446,6 +520,7 @@ class Cam(val ip: String, val name: String, @Volatile var mac: String, private v
                     decode { my == gen }
                 } catch (e: Exception) {
                     if (my != gen) break
+                    lastFrame = 0L // the watchdog waits for the next stream's first frame
                     // a refused password waits (the camera locks us out after a few); anything else (FFmpeg found no stream
                     // in its first bytes, a Wi-Fi hiccup) tries again at once — 30 s of frozen picture was too long (chat 8)
                     val wait = if (e.message?.contains("password refused") == true) 30 else 2
@@ -459,6 +534,7 @@ class Cam(val ip: String, val name: String, @Volatile var mac: String, private v
 
     private fun decode(alive: () -> Boolean) {
         val speaker = runCatching { AlawSpeaker() }.getOrNull() // no sound device = picture only
+        val ended = java.util.concurrent.atomic.AtomicBoolean() // this stream failed: its show thread stops too (was left running)
         try {
             TapoStream(ip, creds, hd = true).use { s ->
                 s.connect()
@@ -477,7 +553,7 @@ class Cam(val ip: String, val name: String, @Volatile var mac: String, private v
                     g.startUnsafe() // start() holds one lock for ALL grabbers → cameras would come up one after the other
                     log("$name probe done ${g.imageWidth}x${g.imageHeight} ${g.frameRate} fps")
                     val q = java.util.concurrent.LinkedBlockingDeque<Pair<ImageBitmap, Long>>()
-                    Thread { show(q, alive) }.apply { isDaemon = true }.start()
+                    Thread { show(q) { alive() && !ended.get() } }.apply { isDaemon = true }.start()
                     var first = true
                     var n = 0; var maxGap = 0L; var prev = System.nanoTime(); var since = prev; var slow = 0
                     while (alive()) {
@@ -493,6 +569,7 @@ class Cam(val ip: String, val name: String, @Volatile var mac: String, private v
                 }
             }
         } finally {
+            ended.set(true)
             speaker?.close()
         }
     }
@@ -517,7 +594,17 @@ class Cam(val ip: String, val name: String, @Volatile var mac: String, private v
             due += step
             val wait = due - System.nanoTime()
             if (wait > 0) Thread.sleep(wait / 1_000_000, (wait % 1_000_000).toInt()) else if (wait < -200_000_000) due = System.nanoTime()
+            if (!alive()) break // a newer stream owns lastFrame now
             frame.value = img
+            val t = ms()
+            if (lastFrame > 0) {
+                val gap = t - lastFrame
+                if (gap > 300) log("gap ${tagOf(name)} $gap") // measuring, like the TV's `gap` log: pauses where frames are SHOWN
+                // the picture stood still > 1 s and moves again = it jerked: 3 s yellow flash, no reconnect, not counted
+                // (boss 2026-11-30); a new stream pauses now and then in its first 6 s
+                if (gap > 1_000 && t - firstFrame > 6_000 && !stalled.value) { log("jerk $name"); stalledAt = t; stalled.value = true }
+            } else firstFrame = t
+            lastFrame = t
             val now = System.nanoTime() // shortcut: timing log (chat 8) — remove once the boss says it's smooth
             val gap = (now - shownAt) / 1_000_000; shownAt = now; shown++; if (gap > 60) late++
             if (now - shownSince > 10_000_000_000) { log("$name SHOWN ${shown / 10} fps, $late gaps > 60 ms"); shown = 0; late = 0; shownSince = now }
@@ -530,7 +617,7 @@ class Cam(val ip: String, val name: String, @Volatile var mac: String, private v
         return true
     }
 
-    fun release() { gen++ }
+    fun release() { on = false; gen++ }
 }
 
 /** An FFmpeg BGRA frame → a Compose picture (copied: FFmpeg reuses its buffer for the next frame). */

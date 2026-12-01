@@ -7,6 +7,13 @@ import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+/** Grid tag top-right (boss 2026-11-28): "CAMERA 3" → "C3"; any other name stays as it is. TV and PC. */
+fun tagOf(name: String) = Regex("""(?i)^camera\s*(\d+)$""").find(name.trim())?.let { "C" + it.groupValues[1] } ?: name
+
+/** Battery cams (boss 2026-11-28): asleep in the grid, live only when opened or on an event — streaming drains them. */
+// shortcut: known Tapo battery/solar models by name; add a model here when the boss gets a new one
+val BATTERY_MODELS = setOf("C400", "C402", "C410", "C420", "C425", "C460", "C660", "D230", "D235")
+
 /** Finds Tapo cameras: anything on our /24 whose port 8800 answers POST /stream with a Digest challenge. */
 object Scanner {
     fun myIp(): String? = NetworkInterface.getNetworkInterfaces().toList()
