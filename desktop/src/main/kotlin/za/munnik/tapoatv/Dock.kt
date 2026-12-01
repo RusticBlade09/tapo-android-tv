@@ -57,7 +57,6 @@ import java.io.FileOutputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.prefs.Preferences
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 import kotlinx.coroutines.delay
@@ -112,14 +111,12 @@ class Side {
 }
 
 /**
- * The dock on a big camera — hold Enter (TV: hold OK) or right-click: Screenshot · Record · Mic · Neighbours · Positions · Saved · Reboot.
- * Same buttons and rules as the TV dock (README "Dock", "Saved positions v3", "Saved files gallery", "Neighbour cameras").
+ * The dock on a big camera — hold Enter (TV: hold OK) or right-click: Screenshot · Record · Mic · Positions · Saved · Reboot.
+ * Same buttons and rules as the TV dock (README "Dock", "Saved positions v3", "Saved files gallery").
  */
 class Dock(
-    private val prefs: Preferences,
     private val busy: (String?) -> Unit,
     private val sayFor: (String, Long) -> Unit, // a note in the status card for that many ms
-    private val allCams: () -> List<Cam>,
     private val playFile: (File, Clip, String) -> Unit,
 ) {
     val shown = mutableStateOf(false)
@@ -142,7 +139,7 @@ class Dock(
         val s = if (asking.value) askSel else sel
         when (k) {
             Key.DirectionLeft -> s.value = maxOf(0, s.value - 1)
-            Key.DirectionRight -> s.value = minOf(if (asking.value) 1 else 6, s.value + 1)
+            Key.DirectionRight -> s.value = minOf(if (asking.value) 1 else 5, s.value + 1)
             Key.Escape, Key.Backspace -> { asking.value = false; shown.value = false } // TV: Back = cancel + close
             else -> return false
         }
@@ -153,21 +150,20 @@ class Dock(
         val c = cam ?: return
         if (asking.value) return answer(askSel.value == 1)
         // "Are you sure?" IN the dock, never a pop-up over the picture (boss 2026-11-30); Cancel chosen first
-        if (i == 6) { asking.value = true; askSel.value = 0; return }
+        if (i == 5) { asking.value = true; askSel.value = 0; return }
         shown.value = false
         when (i) {
             0 -> shot(c)
             1 -> if (c.recAt.value == 0L) startRec(c) else stopRec(c)
             2 -> mic(c)
-            3 -> neighbours(c)
-            4 -> positions(c)
-            5 -> saved()
+            3 -> positions(c)
+            4 -> saved()
         }
     }
 
     fun answer(yes: Boolean) {
         asking.value = false
-        if (!yes) { sel.value = 6; return } // back to the dock's buttons, on Reboot
+        if (!yes) { sel.value = 5; return } // back to the dock's buttons, on Reboot
         shown.value = false
         cam?.let(::reboot)
     }
@@ -217,24 +213,8 @@ class Dock(
         }
     }
 
-    // ---------- Neighbours: cameras that see next to each other (prefs near_<ip>, both ways) ----------
-    private fun near(ip: String) = prefs.get("near_$ip", "").split(',').filter { it.isNotBlank() }.toSet()
-
-    private fun neighbours(c: Cam) {
-        val others = allCams().filter { it !== c }
-        val rows = { others.map { SideRow((if (it.ip in near(c.ip)) "✓   " else "      ") + it.name) }.ifEmpty { listOf(SideRow("No other cameras")) } }
-        side.list("Cameras next to ${c.name}", listOf("Enter" to "tick / untick", "Esc" to "done"), rows(), { side.shown.value = false }) { i ->
-            val o = others.getOrNull(i) ?: return@list
-            val on = o.ip !in near(c.ip)
-            for ((a, b) in listOf(c.ip to o.ip, o.ip to c.ip)) {
-                val v = (if (on) near(a) + b else near(a) - b).joinToString(",")
-                prefs.put("near_$a", v)
-                sync?.changed("near_$a", v) // the TV (and later the phone) take it over
-            }
-            val keep = side.sel.value
-            side.rows.value = rows(); side.sel.value = keep
-        }
-    }
+    // Neighbours button REMOVED (boss 2026-12-01: "steek weg"): events never enlarge any more, so it did nothing. The old
+    // code (tick list, prefs near_<ip> both ways + sync) is in git before this change, in Dock.kt neighbours().
 
     // ---------- Positions: PTZ presets stored ON the camera (the Tapo app shows the same list) ----------
     private fun positions(c: Cam) = slow("Loading positions…", { c.control.presets() }) { list -> posList(c, list) }
@@ -375,7 +355,7 @@ fun DockBar(d: Dock, c: Cam, m: Modifier) {
             val buttons = if (asking) listOf(null to "Cancel", null to "Yes, reboot")
             else listOf("ic_dock_shot.xml" to "Screenshot", "ic_dock_rec.xml" to if (c.recAt.value != 0L) "Stop" else "Record",
                 (if (mic == true) "ic_dock_mic_off.xml" else "ic_dock_mic.xml") to when (mic) { true -> "Mic off"; false -> "Mic on"; null -> "Mic …" },
-                "ic_dock_link.xml" to "Neighbours", "ic_dock_pos.xml" to "Positions", "ic_dock_saved.xml" to "Saved", "ic_dock_reboot.xml" to "Reboot")
+                "ic_dock_pos.xml" to "Positions", "ic_dock_saved.xml" to "Saved", "ic_dock_reboot.xml" to "Reboot")
             val chosen = if (asking) d.askSel.value else d.sel.value
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { // PC: smaller than the TV (boss 2026-11-25: mouse)
                 if (asking) BasicText("Reboot ${tagOf(c.name)}?  The picture is gone for about a minute.   ", style = TextStyle(Color.White, 18.sp))

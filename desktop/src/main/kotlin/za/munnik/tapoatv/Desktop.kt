@@ -129,7 +129,7 @@ fun main() {
         log("setting from another device: $k = $v")
     }.apply { prefs.keys().forEach { k -> seed(k, prefs.get(k, "")) }; start() }
     // the dock on a big camera (hold Enter / right-click): screenshot, record, mic, neighbours, positions, saved — Dock.kt
-    val dock = Dock(prefs, { status.value = it }, { t, ms -> note.value = Note(t, ms = ms) }, { cams.toList() }) { file, clip, cam ->
+    val dock = Dock({ status.value = it }, { t, ms -> note.value = Note(t, ms = ms) }) { file, clip, cam ->
         full.value?.let { c -> rec.playFile(file, clip, cam) { muted -> c.sound = !muted } }
     }
     var enterDown = false // Enter acts on release (short) or on its first key repeat (held = the TV's "hold OK")
