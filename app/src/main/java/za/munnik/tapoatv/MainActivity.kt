@@ -40,7 +40,7 @@ import java.util.concurrent.Executors
 var sync: SettingsSync? = null
 
 class MainActivity : Activity() {
-    private class Cam(val ip: String, val tile: FrameLayout, val view: PlayerView, val label: TextView, val asleep: TextView) {
+    private class Cam(val ip: String, val tile: FrameLayout, val view: PlayerView, val label: TextView, val asleep: TextView, val down: TextView) {
         var player: ExoPlayer? = null
         var control: TapoControl? = null
         var name = ip
@@ -49,6 +49,7 @@ class MainActivity : Activity() {
         var live = false // first frame shown (or gave up) — the start-up spinner waits for every camera
         var battery = false // sleeps in the grid (BATTERY_MODELS)
         var seenAt = 0L // uptime it last answered while asleep (Scanner.isTapo) or last streamed; 0 = never
+        var checked = false // asleep: asked at least once whether it answers
         @Volatile var lastFrame = 0L // uptime of the newest live frame of this player; 0 = none yet
         @Volatile var firstFrame = 0L // uptime of this player's first frame (a new stream jerks for a few seconds)
         var stalled = false // picture stood still > 3 s, or jerked > 1 s: flashing yellow frame until the new stream shows frames (min 3 s)
@@ -254,7 +255,8 @@ class MainActivity : Activity() {
         val shown = roster.drop(page * 4).take(4)
         shown.forEachIndexed { i, (ip, ctl, info) ->
             val t = tiles[i]
-            val cam = Cam(ip, t, t.getChildAt(0) as PlayerView, t.getChildAt(1) as TextView, t.getChildAt(2) as TextView)
+            val cam = Cam(ip, t, t.getChildAt(0) as PlayerView, t.getChildAt(1) as TextView, t.getChildAt(2) as TextView, t.getChildAt(3) as TextView)
+            showDown(cam, false) // the tile views stay, the Cam is new: no graphic left over from another camera
             cam.control = ctl
             cam.name = info?.optString("device_alias")?.takeIf { it.isNotEmpty() } ?: prefs.getString("name_$ip", null) ?: ip
             cam.mac = info?.optString("mac")?.takeIf { it.isNotEmpty() } ?: prefs.getString("mac_$ip", "")!!
@@ -265,7 +267,7 @@ class MainActivity : Activity() {
             t.setOnClickListener { if (full == null) openFull(cam) }
             gridPlay(cam)
         }
-        tiles.drop(shown.size).forEach { it.isFocusable = false; it.getChildAt(1).visibility = View.GONE; it.getChildAt(2).visibility = View.GONE; it.foreground = getDrawable(R.drawable.focus) }
+        tiles.drop(shown.size).forEach { it.isFocusable = false; it.getChildAt(1).visibility = View.GONE; it.getChildAt(2).visibility = View.GONE; it.getChildAt(3).visibility = View.GONE; it.foreground = getDrawable(R.drawable.focus) }
         tiles[0].requestFocus()
         pageLabel()
     }
@@ -289,6 +291,26 @@ class MainActivity : Activity() {
         val seen = cam.seenAt != 0L && SystemClock.uptimeMillis() - cam.seenAt < SEEN_FOR_MS
         cam.asleep.text = "${cam.name} is solar powered and will wake when an event is detected.\nPress OK to open the camera feed manually."
         cam.asleep.visibility = if (cam.battery && cam.player == null && cam !== full && seen) View.VISIBLE else View.GONE
+        if (cam.battery && cam.player == null && cam !== full) showDown(cam, cam.checked && !seen) // asleep and not answering
+    }
+
+    // Cameras that gave a picture or answered since the app started: "disconnected" when lost, else "not found".
+    private val everOk = mutableSetOf<String>()
+
+    /** The app can't reach this camera (boss 2026-12-03): crossed-out camera + "CAMERA 2 disconnected / not found" over a dimmed
+     *  old picture, in the grid and full screen. Replaces the "no picture, retrying…" label; the tag stays in the grid. */
+    private fun showDown(cam: Cam, on: Boolean) {
+        if (on) {
+            val title = "${cam.name} ${if (cam.ip in everOk) "disconnected" else "not found"}"
+            cam.down.text = android.text.SpannableString("$title\nRetrying… check its power and Wi-Fi.").apply {
+                setSpan(android.text.style.RelativeSizeSpan(0.77f), title.length + 1, length, 0) // 20sp under the 26sp title
+                setSpan(android.text.style.ForegroundColorSpan(0xFFBDC1C6.toInt()), title.length + 1, length, 0)
+            }
+            cam.label.text = tagOf(cam.name)
+            cam.label.visibility = if (cam === full) View.GONE else View.VISIBLE
+        }
+        cam.down.visibility = if (on) View.VISIBLE else View.GONE
+        if (cam.clip == null) cam.view.alpha = if (on) 0.2f else 1f // veil: an old picture must not look live
     }
 
     // Every SEEN_CHECK_MS: does each asleep battery cam still answer? (a tiny port-8800 knock, no login, no stream)
@@ -301,7 +323,8 @@ class MainActivity : Activity() {
                     val now = SystemClock.uptimeMillis()
                     asleep.forEach { c ->
                         val was = c.asleep.visibility == View.VISIBLE
-                        if (c in ok) c.seenAt = now
+                        c.checked = true
+                        if (c in ok) { c.seenAt = now; everOk += c.ip }
                         showAsleep(c)
                         if (was != (c.asleep.visibility == View.VISIBLE)) android.util.Log.i("events", "${c.name} ${if (was) "NOT seen" else "seen"} (asleep)")
                     }
@@ -324,7 +347,7 @@ class MainActivity : Activity() {
         cam.label.visibility = if (hd) View.GONE else View.VISIBLE
         // A recording: hidden + paused behind the spinner card until its first frame (and at least 2.5 s),
         // then picture, bar and playback start together (showClipBar).
-        cam.view.alpha = if (clip != null) 0f else 1f
+        cam.view.alpha = if (clip != null) 0f else if (cam.down.visibility == View.VISIBLE) 0.2f else 1f // a retry keeps the veil
         if (hd) {
             findViewById<View>(R.id.clipBar).visibility = View.GONE
             if (clip != null) status("Loading recording…", busy = true) else status(null)
@@ -345,7 +368,7 @@ class MainActivity : Activity() {
             override fun onIsPlayingChanged(isPlaying: Boolean) { if (clip != null && cam.player === p) clipLabel(cam) }
             override fun onRenderedFirstFrame() {
                 if (cam.player !== p) return
-                if (clip != null) showClipBar(cam, p) else { cam.live = true; liveCheck() }
+                if (clip != null) showClipBar(cam, p) else { cam.live = true; liveCheck(); everOk += cam.ip; showDown(cam, false) }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -360,9 +383,10 @@ class MainActivity : Activity() {
                 liveCheck()
                 // A refused password counts toward the camera's lockout: wait long before trying again.
                 val refused = error.cause?.message?.contains("password refused") == true
-                cam.label.text = if (refused) "${cam.name} — password refused (is Third-Party Compatibility on?)"
-                else "${cam.name} — no picture (asleep?), retrying…"
-                cam.label.visibility = View.VISIBLE
+                if (refused) {
+                    cam.label.text = "${cam.name} — password refused (is Third-Party Compatibility on?)"
+                    cam.label.visibility = View.VISIBLE
+                } else showDown(cam, true) // the stream failed (ExoPlayer gave up) — the TV retries only every 30 s
                 main.postDelayed({ if (cam.player === p) { if (cam === full) play(cam, hd = true) else gridPlay(cam) } }, if (refused) 600_000L else 30_000L)
             }
         })

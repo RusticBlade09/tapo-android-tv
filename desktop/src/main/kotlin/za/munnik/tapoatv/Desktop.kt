@@ -95,6 +95,8 @@ private class Note(val text: String, val icon: String? = null, val ms: Long = 2_
 /** A clock for gaps between frames (never jumps when Windows sets its time). */
 private fun ms() = System.nanoTime() / 1_000_000
 
+private const val NO_PICTURE = "no picture, retrying…" // a failing stream: after 10 s the tile shows the crossed-out camera
+
 /**
  * One copy only. The HomeBase keeps ONE login per device: a 2nd TapoATV on this PC logs the 1st out, and events arrive late
  * (proven 2026-11-25). The TV and the PC do NOT clash. Held in a top-level val so it stays open as long as the app runs.
@@ -253,6 +255,10 @@ fun main() {
                 blink.value = !blink.value
                 cams.toList().forEach { c ->
                     if (c.on && c.error.value == null && c.lastFrame > 0 && now - c.lastFrame > 3_000) stall(c, now)
+                    // can't reach it: a stream failing for 10 s (short hiccups stay the yellow frame), or an asleep battery cam
+                    // that stopped answering (boss 2026-12-03: "Camera disconnected / Not found" on any tile that doesn't work)
+                    val d = (c.on && c.downSince != 0L && now - c.downSince >= 10_000) || (c.battery && !c.on && c.seen.value == false)
+                    if (d != c.down.value) { c.down.value = d; log("${c.name} ${if (d) "DOWN" else "back"}") }
                     if (c.stalled.value && (c.error.value != null ||
                             (c.lastFrame > 0 && now - c.lastFrame < 1_000 && now - c.stalledAt > 3_000))) c.stalled.value = false
                 }
@@ -266,7 +272,7 @@ fun main() {
         Thread.sleep(1_000)
         while (true) {
             cams.toList().filter { it.battery && !it.on }.forEach { c ->
-                if (Scanner.isTapo(c.ip)) c.seenAt = ms()
+                if (Scanner.isTapo(c.ip)) { c.seenAt = ms(); c.everOk = true }
                 val s = c.seenAt != 0L && ms() - c.seenAt < SEEN_FOR_MS
                 if (s != c.seen.value) log("${c.name} ${if (s) "seen" else "NOT seen"} (asleep)")
                 SwingUtilities.invokeLater { c.seen.value = s }
@@ -385,16 +391,27 @@ private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, t
         c.frame.value?.let { Image(it, null, Modifier.fillMaxSize(), if (scale == ContentScale.Crop) Alignment.TopCenter else Alignment.Center, scale) }
         // Asleep battery cam in the grid: say why it is black (boss 2026-12-03). shortcut: says "solar" for every BATTERY_MODELS
         // camera (the boss's C3 = C660 solar); a battery-only model would need its own words.
-        if (tag && c.battery && !c.on && c.seen.value && c.frame.value == null && c.error.value == null)
+        if (tag && c.battery && !c.on && c.seen.value == true && c.frame.value == null && c.error.value == null)
             Column(Modifier.align(Alignment.Center).padding(horizontal = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Image(painterResource("ic_tile_solar.xml"), null, Modifier.size(102.dp, 78.dp))
                 Spacer(Modifier.height(16.dp))
                 BasicText("${c.name} is solar powered and will wake when an event is detected.\nDouble-click to open the camera feed manually.",
                     style = TextStyle(color = Color(0xFFE8EAED), fontSize = 22.sp, textAlign = TextAlign.Center, lineHeight = 32.sp))
             }
+        if (c.down.value) Box(Modifier.fillMaxSize().background(Color(0xD9000000))) { // veil: an old picture must not look live
+            Column(Modifier.align(Alignment.Center).padding(horizontal = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Image(painterResource("ic_tile_off.xml"), null, Modifier.size(102.dp, 78.dp))
+                Spacer(Modifier.height(16.dp))
+                BasicText("${c.name} ${if (c.everOk) "disconnected" else "not found"}",
+                    style = TextStyle(color = Color.White, fontSize = 26.sp, textAlign = TextAlign.Center))
+                Spacer(Modifier.height(8.dp))
+                BasicText("Retrying… check its power and Wi-Fi.",
+                    style = TextStyle(color = Color(0xFFBDC1C6), fontSize = 20.sp, textAlign = TextAlign.Center))
+            }
+        }
         Box(Modifier.fillMaxSize().then(border))
         // grid: short tag top-right (boss 2026-11-28: "CAMERA 3" → "C3"); full screen clean; an error shows the whole name + why
-        (c.error.value?.let { "${c.name} — $it" } ?: tagOf(c.name).takeIf { tag })?.let {
+        (c.error.value?.takeIf { it != NO_PICTURE }?.let { "${c.name} — $it" } ?: tagOf(c.name).takeIf { tag })?.let { // "no picture" = the graphic
             BasicText(it, Modifier.align(Alignment.TopEnd).padding(8.dp)
                 .background(CARD, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
                 style = TextStyle(color = Color.White, fontSize = 18.sp))
@@ -530,7 +547,10 @@ class Cam(val ip: String, val name: String, @Volatile var mac: String, private v
 
     @Volatile var sound = false // full screen = this camera's sound; the grid stays silent, like the TV
     @Volatile var seenAt = 0L // ms() it last answered (battery cams asleep: Scanner.isTapo every SEEN_CHECK_MS)
-    val seen = mutableStateOf(false) // asleep battery cam the app CAN see → its info graphic shows (boss 2026-12-03)
+    val seen = mutableStateOf<Boolean?>(null) // asleep battery cam: can the app see it? null = not asked yet
+    @Volatile var everOk = false // had a picture / answered since the app started: "disconnected", else "not found"
+    @Volatile var downSince = 0L // ms() of the first failure of this outage; 0 = working
+    val down = mutableStateOf(false) // the app can't reach it (10 s) → crossed-out camera graphic (boss 2026-12-03)
 
     fun wake() { if (!on) play() }
 
@@ -538,6 +558,7 @@ class Cam(val ip: String, val name: String, @Volatile var mac: String, private v
     fun sleep() {
         if (!on) return
         if (lastFrame > 0) { seenAt = ms(); seen.value = true } // it just streamed = we can see it
+        downSince = 0L
         release()
         frame.value = null; error.value = null; stalled.value = false
     }
@@ -557,7 +578,8 @@ class Cam(val ip: String, val name: String, @Volatile var mac: String, private v
                     // in its first bytes, a Wi-Fi hiccup) tries again at once — 30 s of frozen picture was too long (chat 8)
                     val wait = if (e.message?.contains("password refused") == true) 30 else 2
                     log("$name: ${e.message} → retry in $wait s")
-                    error.value = "no picture, retrying…"
+                    error.value = NO_PICTURE
+                    if (downSince == 0L) downSince = ms()
                     repeat(wait) { if (my == gen) Thread.sleep(1000) }
                 }
             }
@@ -596,6 +618,7 @@ class Cam(val ip: String, val name: String, @Volatile var mac: String, private v
                         if (q.size > 25) q.pollFirst() // more than 1 s behind: drop the oldest, live must stay live
                         q.offer(f.toImage() to f.timestamp)
                         error.value = null
+                        if (first) { downSince = 0L; everOk = true }
                         if (first) { first = false; log("$name first frame ${f.imageWidth}x${f.imageHeight}") }
                     }
                 }

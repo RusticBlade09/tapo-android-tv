@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="102dp" android:height="78dp" android:viewportWidth="34" android:viewportHeight="26">
+    <!-- a camera crossed out = the app can't reach this camera (own drawing, boss 2026-12-03) -->
+    <path android:strokeColor="#BDC1C6" android:strokeWidth="1.6" android:strokeLineJoin="round"
+        android:pathData="M8,9h14a2,2 0,0 1,2 2v6a2,2 0,0 1,-2 2H8a2,2 0,0 1,-2 -2v-6a2,2 0,0 1,2 -2z" />
+    <path android:strokeColor="#BDC1C6" android:strokeWidth="1.6"
+        android:pathData="M12.2,14a2.8,2.8 0,1 0,5.6 0a2.8,2.8 0,1 0,-5.6 0z" />
+    <path android:strokeColor="#BDC1C6" android:strokeWidth="1.6" android:strokeLineJoin="round"
+        android:pathData="M24,12.5l4,-2v7l-4,-2z" />
+    <!-- the slash: a black gap first so it cuts the outline, then the line -->
+    <path android:strokeColor="#000000" android:strokeWidth="4" android:strokeLineCap="round" android:pathData="M7,3L27,25" />
+    <path android:strokeColor="#E8EAED" android:strokeWidth="1.8" android:strokeLineCap="round" android:pathData="M7,3L27,25" />
+</vector>

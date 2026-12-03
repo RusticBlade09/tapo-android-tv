@@ -51,6 +51,12 @@
         <item name="android:lineSpacingExtra">6sp</item>
         <item name="android:visibility">gone</item>
     </style>
+    <!-- the app can't reach this camera: crossed-out camera + "CAMERA 2 disconnected / not found" (boss 2026-12-03; same as the PC) -->
+    <style name="Down" parent="Asleep">
+        <item name="android:drawableTop">@drawable/ic_tile_off</item>
+        <item name="android:textColor">#FFF</item>
+        <item name="android:textSize">26sp</item>
+    </style>
     <style name="Label">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
