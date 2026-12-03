@@ -12,6 +12,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -366,6 +368,15 @@ private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, t
         // Crop cuts only the BOTTOM: in a window the title bar makes tiles wider than 16:9, and a centred crop cut off the
         // camera's date stamp at the top (boss 2026-11-22: "skuif die feeds af om te compensate vir die balk").
         c.frame.value?.let { Image(it, null, Modifier.fillMaxSize(), if (scale == ContentScale.Crop) Alignment.TopCenter else Alignment.Center, scale) }
+        // Asleep battery cam in the grid: say why it is black (boss 2026-12-03). shortcut: says "solar" for every BATTERY_MODELS
+        // camera (the boss's C3 = C660 solar); a battery-only model would need its own words.
+        if (tag && c.battery && !c.on && c.frame.value == null && c.error.value == null)
+            Column(Modifier.align(Alignment.Center).padding(horizontal = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Image(painterResource("ic_tile_solar.xml"), null, Modifier.size(102.dp, 78.dp))
+                Spacer(Modifier.height(16.dp))
+                BasicText("${c.name} is solar powered and will wake when an event is detected.\nDouble-click to open the camera feed manually.",
+                    style = TextStyle(color = Color(0xFFE8EAED), fontSize = 22.sp, textAlign = TextAlign.Center, lineHeight = 32.sp))
+            }
         Box(Modifier.fillMaxSize().then(border))
         // grid: short tag top-right (boss 2026-11-28: "CAMERA 3" → "C3"); full screen clean; an error shows the whole name + why
         (c.error.value?.let { "${c.name} — $it" } ?: tagOf(c.name).takeIf { tag })?.let {
