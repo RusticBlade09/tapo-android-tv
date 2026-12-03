@@ -260,6 +260,21 @@ fun main() {
         }
     }.apply { isDaemon = true }.start()
 
+    // Asleep battery cams: does the camera still answer? Only then its tile shows the info graphic (boss 2026-12-03: "so I know
+    // when the app can't see C3"). A tiny port-8800 knock, no login, no stream.
+    Thread {
+        Thread.sleep(1_000)
+        while (true) {
+            cams.toList().filter { it.battery && !it.on }.forEach { c ->
+                if (Scanner.isTapo(c.ip)) c.seenAt = ms()
+                val s = c.seenAt != 0L && ms() - c.seenAt < SEEN_FOR_MS
+                if (s != c.seen.value) log("${c.name} ${if (s) "seen" else "NOT seen"} (asleep)")
+                SwingUtilities.invokeLater { c.seen.value = s }
+            }
+            Thread.sleep(SEEN_CHECK_MS)
+        }
+    }.apply { isDaemon = true }.start()
+
     application {
         // Opens as a (maximized) window; F11 = full screen like the TV, no title bar. F11 again, or Esc in the grid = window.
         // A border can't be added/removed on a shown window → key() builds a new window for each mode (the cameras keep playing).
@@ -370,7 +385,7 @@ private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, t
         c.frame.value?.let { Image(it, null, Modifier.fillMaxSize(), if (scale == ContentScale.Crop) Alignment.TopCenter else Alignment.Center, scale) }
         // Asleep battery cam in the grid: say why it is black (boss 2026-12-03). shortcut: says "solar" for every BATTERY_MODELS
         // camera (the boss's C3 = C660 solar); a battery-only model would need its own words.
-        if (tag && c.battery && !c.on && c.frame.value == null && c.error.value == null)
+        if (tag && c.battery && !c.on && c.seen.value && c.frame.value == null && c.error.value == null)
             Column(Modifier.align(Alignment.Center).padding(horizontal = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Image(painterResource("ic_tile_solar.xml"), null, Modifier.size(102.dp, 78.dp))
                 Spacer(Modifier.height(16.dp))
@@ -514,12 +529,15 @@ class Cam(val ip: String, val name: String, @Volatile var mac: String, private v
     val stalls = ArrayDeque<Long>() // when it got stuck, for "keeps freezing" (UI thread only)
 
     @Volatile var sound = false // full screen = this camera's sound; the grid stays silent, like the TV
+    @Volatile var seenAt = 0L // ms() it last answered (battery cams asleep: Scanner.isTapo every SEEN_CHECK_MS)
+    val seen = mutableStateOf(false) // asleep battery cam the app CAN see → its info graphic shows (boss 2026-12-03)
 
     fun wake() { if (!on) play() }
 
     /** Battery cam asleep in the grid: no stream, no old picture (it would look live), just its tag on black. */
     fun sleep() {
         if (!on) return
+        if (lastFrame > 0) { seenAt = ms(); seen.value = true } // it just streamed = we can see it
         release()
         frame.value = null; error.value = null; stalled.value = false
     }

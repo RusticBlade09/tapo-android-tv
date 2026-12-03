@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="68dp" android:height="52dp" android:viewportWidth="34" android:viewportHeight="26">
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="102dp" android:height="78dp" android:viewportWidth="34" android:viewportHeight="26">
     <!-- a small camera with a sun above it = solar camera, asleep in the grid (own drawing, boss 2026-12-03) -->
     <path android:strokeColor="#FFFFFF" android:strokeWidth="1.6" android:strokeLineJoin="round"
         android:pathData="M4,12h14a2,2 0,0 1,2 2v6a2,2 0,0 1,-2 2H4a2,2 0,0 1,-2 -2v-6a2,2 0,0 1,2 -2z" />

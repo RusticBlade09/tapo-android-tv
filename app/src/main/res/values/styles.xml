@@ -37,6 +37,20 @@
         <item name="android:textColor">#FFF</item>
         <item name="android:textSize">26sp</item>
     </style>
+    <!-- an asleep battery cam the app CAN see: sun + camera icon and why it is black (boss 2026-12-03; same as the PC) -->
+    <style name="Asleep">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_gravity">center</item>
+        <item name="android:paddingHorizontal">32dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:drawableTop">@drawable/ic_tile_solar</item>
+        <item name="android:drawablePadding">16dp</item>
+        <item name="android:textColor">#E8EAED</item>
+        <item name="android:textSize">22sp</item>
+        <item name="android:lineSpacingExtra">6sp</item>
+        <item name="android:visibility">gone</item>
+    </style>
     <style name="Label">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>

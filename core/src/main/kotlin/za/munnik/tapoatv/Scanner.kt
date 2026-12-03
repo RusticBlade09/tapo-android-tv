@@ -14,6 +14,13 @@ fun tagOf(name: String) = Regex("""(?i)^camera\s*(\d+)$""").find(name.trim())?.l
 // shortcut: known Tapo battery/solar models by name; add a model here when the boss gets a new one
 val BATTERY_MODELS = setOf("C400", "C402", "C410", "C420", "C425", "C460", "C660", "D230", "D235")
 
+/**
+ * An asleep battery cam's info graphic shows ONLY while the app can see the camera (boss 2026-12-03: "so I know when the app
+ * can't see C3"): it answered [Scanner.isTapo] — or streamed — within [SEEN_FOR_MS]. Asked every [SEEN_CHECK_MS]. TV and PC.
+ */
+const val SEEN_FOR_MS = 60_000L
+const val SEEN_CHECK_MS = 20_000L
+
 /** Finds Tapo cameras: anything on our /24 whose port 8800 answers POST /stream with a Digest challenge. */
 object Scanner {
     fun myIp(): String? = NetworkInterface.getNetworkInterfaces().toList()
@@ -30,7 +37,8 @@ object Scanner {
         return jobs.filter { runCatching { it.second.get() }.getOrDefault(false) }.map { it.first }
     }
 
-    private fun isTapo(ip: String): Boolean = try {
+    /** Port 8800 answers like a Tapo camera (401 + Digest). Also the asleep-cam "can we see it" check. */
+    fun isTapo(ip: String): Boolean = try {
         Socket().use { s ->
             s.connect(InetSocketAddress(ip, 8800), 400)
             s.soTimeout = 3000 // a camera that is busy streaming can be slow to answer

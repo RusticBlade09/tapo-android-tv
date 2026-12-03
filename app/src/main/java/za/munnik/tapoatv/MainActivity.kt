@@ -40,7 +40,7 @@ import java.util.concurrent.Executors
 var sync: SettingsSync? = null
 
 class MainActivity : Activity() {
-    private class Cam(val ip: String, val tile: FrameLayout, val view: PlayerView, val label: TextView) {
+    private class Cam(val ip: String, val tile: FrameLayout, val view: PlayerView, val label: TextView, val asleep: TextView) {
         var player: ExoPlayer? = null
         var control: TapoControl? = null
         var name = ip
@@ -48,6 +48,7 @@ class MainActivity : Activity() {
         var clip: Clip? = null // a hub recording is playing instead of live
         var live = false // first frame shown (or gave up) — the start-up spinner waits for every camera
         var battery = false // sleeps in the grid (BATTERY_MODELS)
+        var seenAt = 0L // uptime it last answered while asleep (Scanner.isTapo) or last streamed; 0 = never
         @Volatile var lastFrame = 0L // uptime of the newest live frame of this player; 0 = none yet
         @Volatile var firstFrame = 0L // uptime of this player's first frame (a new stream jerks for a few seconds)
         var stalled = false // picture stood still > 3 s, or jerked > 1 s: flashing yellow frame until the new stream shows frames (min 3 s)
@@ -253,7 +254,7 @@ class MainActivity : Activity() {
         val shown = roster.drop(page * 4).take(4)
         shown.forEachIndexed { i, (ip, ctl, info) ->
             val t = tiles[i]
-            val cam = Cam(ip, t, t.getChildAt(0) as PlayerView, t.getChildAt(1) as TextView)
+            val cam = Cam(ip, t, t.getChildAt(0) as PlayerView, t.getChildAt(1) as TextView, t.getChildAt(2) as TextView)
             cam.control = ctl
             cam.name = info?.optString("device_alias")?.takeIf { it.isNotEmpty() } ?: prefs.getString("name_$ip", null) ?: ip
             cam.mac = info?.optString("mac")?.takeIf { it.isNotEmpty() } ?: prefs.getString("mac_$ip", "")!!
@@ -264,7 +265,7 @@ class MainActivity : Activity() {
             t.setOnClickListener { if (full == null) openFull(cam) }
             gridPlay(cam)
         }
-        tiles.drop(shown.size).forEach { it.isFocusable = false; it.getChildAt(1).visibility = View.GONE; it.foreground = getDrawable(R.drawable.focus) }
+        tiles.drop(shown.size).forEach { it.isFocusable = false; it.getChildAt(1).visibility = View.GONE; it.getChildAt(2).visibility = View.GONE; it.foreground = getDrawable(R.drawable.focus) }
         tiles[0].requestFocus()
         pageLabel()
     }
@@ -272,12 +273,42 @@ class MainActivity : Activity() {
     /** Small live picture in the grid — except a battery cam without an event: it stays asleep, just its tag on black. */
     private fun gridPlay(cam: Cam) {
         if (!cam.battery || cam.ip in marked) return play(cam, hd = false)
+        if (cam.lastFrame > 0) { cam.seenAt = SystemClock.uptimeMillis(); cam.lastFrame = 0L } // it just streamed = we can see it
         cam.player?.release(); cam.player = null
         unstall(cam) // asleep: nothing to watch
         // drop its last frame (keep_content_on_player_reset would leave an old picture that looks live)
         cam.view.player = null; cam.view.setKeepContentOnPlayerReset(false); cam.view.setKeepContentOnPlayerReset(true)
         cam.label.text = tagOf(cam.name); cam.label.visibility = View.VISIBLE
         cam.live = true; liveCheck()
+        showAsleep(cam)
+    }
+
+    /** The asleep battery cam's info graphic — ONLY while the app can see the camera (boss 2026-12-03: "so I know when the app
+     *  can't see C3"). shortcut: says "solar" for every BATTERY_MODELS camera (the boss's C3 = C660). */
+    private fun showAsleep(cam: Cam) {
+        val seen = cam.seenAt != 0L && SystemClock.uptimeMillis() - cam.seenAt < SEEN_FOR_MS
+        cam.asleep.text = "${cam.name} is solar powered and will wake when an event is detected.\nPress OK to open the camera feed manually."
+        cam.asleep.visibility = if (cam.battery && cam.player == null && cam !== full && seen) View.VISIBLE else View.GONE
+    }
+
+    // Every SEEN_CHECK_MS: does each asleep battery cam still answer? (a tiny port-8800 knock, no login, no stream)
+    private val seenCheck = object : Runnable {
+        override fun run() {
+            val asleep = cams.filter { it.battery && it.player == null }
+            if (asleep.isNotEmpty()) Thread {
+                val ok = asleep.filter { Scanner.isTapo(it.ip) }
+                main.post {
+                    val now = SystemClock.uptimeMillis()
+                    asleep.forEach { c ->
+                        val was = c.asleep.visibility == View.VISIBLE
+                        if (c in ok) c.seenAt = now
+                        showAsleep(c)
+                        if (was != (c.asleep.visibility == View.VISIBLE)) android.util.Log.i("events", "${c.name} ${if (was) "NOT seen" else "seen"} (asleep)")
+                    }
+                }
+            }.start()
+            main.postDelayed(this, SEEN_CHECK_MS)
+        }
     }
 
     private fun play(cam: Cam, hd: Boolean, clip: Clip? = null) {
@@ -288,6 +319,7 @@ class MainActivity : Activity() {
         if (clip != null) hideDock()
         cam.clip = clip
         cam.label.text = tagOf(cam.name)
+        cam.asleep.visibility = View.GONE // playing: no "asleep" graphic
         // short tag in the grid (boss 2026-11-28: "c1"/"c2"/"c3"); full screen stays clean; errors reuse the label
         cam.label.visibility = if (hd) View.GONE else View.VISIBLE
         // A recording: hidden + paused behind the spinner card until its first frame (and at least 2.5 s),
@@ -940,6 +972,7 @@ class MainActivity : Activity() {
         inFront = false
         main.removeCallbacks(eventPoll)
         main.removeCallbacks(watchdog)
+        main.removeCallbacks(seenCheck)
         endEventMode()
         stopRec()
         gal.hideNow()
@@ -953,6 +986,8 @@ class MainActivity : Activity() {
         main.postDelayed(eventPoll, 5_000)
         main.removeCallbacks(watchdog)
         main.post(watchdog)
+        main.removeCallbacks(seenCheck)
+        main.postDelayed(seenCheck, 3_000)
         wakeFrame()
         val f = full
         if (f != null) play(f, hd = true) else cams.forEach { gridPlay(it) }
