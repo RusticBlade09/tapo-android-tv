@@ -110,15 +110,37 @@ class Side {
     }
 }
 
+/** Every dock button, in dock order (keys saved in prefs dock_favs — the same keys as the TV). */
+private val ALL = listOf("shot", "rec", "zoom", "mic", "pos", "saved", "reboot")
+
 /**
- * The dock on a big camera — hold Enter (TV: hold OK) or right-click: Screenshot · Record · Mic · Positions · Saved · Reboot.
- * Same buttons and rules as the TV dock (README "Dock", "Saved positions v3", "Saved files gallery").
+ * The dock on a big camera — hold Enter (TV: hold OK) or right-click. It shows the boss's favourites (max 4, per device, prefs
+ * dock_favs) + More = a list of every button: Enter / click = do it, hold Enter / right-click = ★ into the dock (boss 2026-12-03).
+ * Same buttons and rules as the TV dock (README "Dock", "Saved positions v3", "Saved files gallery", "CHAT 16").
  */
 class Dock(
+    private val prefs: java.util.prefs.Preferences,
     private val busy: (String?) -> Unit,
     private val sayFor: (String, Long) -> Unit, // a note in the status card for that many ms
+    private val zoom: () -> Unit, // the big picture to 2× (Desktop.kt Zoom)
     private val playFile: (File, Clip, String) -> Unit,
 ) {
+    private val favs = mutableStateOf(prefs.get("dock_favs", null)?.split(',')?.filter { it in ALL } ?: listOf("shot", "rec", "zoom", "pos"))
+
+    /** What the dock shows: the favourites, then More. */
+    fun row() = favs.value + "more"
+
+    /** A button's icon file + words. */
+    fun look(k: String, c: Cam): Pair<String, String> = when (k) {
+        "shot" -> "ic_dock_shot.xml" to "Screenshot"
+        "rec" -> "ic_dock_rec.xml" to if (c.recAt.value != 0L) "Stop" else "Record"
+        "zoom" -> "ic_dock_zoom.xml" to "Zoom"
+        "mic" -> (if (micMuted.value == true) "ic_dock_mic_off.xml" else "ic_dock_mic.xml") to when (micMuted.value) { true -> "Mic off"; false -> "Mic on"; null -> "Mic …" }
+        "pos" -> "ic_dock_pos.xml" to "Positions"
+        "saved" -> "ic_dock_saved.xml" to "Saved"
+        "reboot" -> "ic_dock_reboot.xml" to "Reboot"
+        else -> "ic_dock_more.xml" to "More"
+    }
     val shown = mutableStateOf(false)
     val sel = mutableStateOf(0)
     val asking = mutableStateOf(false) // the dock shows "Reboot C1?  [Cancel] [Yes, reboot]" instead of its buttons
@@ -139,7 +161,7 @@ class Dock(
         val s = if (asking.value) askSel else sel
         when (k) {
             Key.DirectionLeft -> s.value = maxOf(0, s.value - 1)
-            Key.DirectionRight -> s.value = minOf(if (asking.value) 1 else 5, s.value + 1)
+            Key.DirectionRight -> s.value = minOf(if (asking.value) 1 else row().size - 1, s.value + 1)
             Key.Escape, Key.Backspace -> { asking.value = false; shown.value = false } // TV: Back = cancel + close
             else -> return false
         }
@@ -149,21 +171,47 @@ class Dock(
     fun doIt(i: Int = sel.value) {
         val c = cam ?: return
         if (asking.value) return answer(askSel.value == 1)
+        val k = row().getOrNull(i) ?: return
         // "Are you sure?" IN the dock, never a pop-up over the picture (boss 2026-11-30); Cancel chosen first
-        if (i == 5) { asking.value = true; askSel.value = 0; return }
+        if (k == "reboot") { asking.value = true; askSel.value = 0; return }
         shown.value = false
-        when (i) {
-            0 -> shot(c)
-            1 -> if (c.recAt.value == 0L) startRec(c) else stopRec(c)
-            2 -> mic(c)
-            3 -> positions(c)
-            4 -> saved()
+        if (k == "more") more(c) else run(k, c)
+    }
+
+    private fun run(k: String, c: Cam) = when (k) {
+        "shot" -> shot(c)
+        "rec" -> if (c.recAt.value == 0L) startRec(c) else stopRec(c)
+        "zoom" -> zoom()
+        "mic" -> mic(c)
+        "pos" -> positions(c)
+        else -> saved()
+    }
+
+    /** More: every button. Enter = do it (Reboot asks in the dock), hold = ★ in / out of the dock (max 4); Esc = back to the dock. */
+    private fun more(c: Cam, at: Int = 0) {
+        side.list("More", listOf("Enter" to "do it", "hold Enter" to "★ dock", "Esc" to "back"),
+            ALL.map { SideRow((if (it in favs.value) "★   " else "☆   ") + look(it, c).second) },
+            { side.shown.value = false; sel.value = row().lastIndex; shown.value = true },
+            hold = { i -> star(ALL[i]); more(c, i) }) { i ->
+            side.shown.value = false
+            if (ALL[i] == "reboot") { shown.value = true; asking.value = true; askSel.value = 0 } else run(ALL[i], c)
         }
+        side.sel.value = at
+    }
+
+    private fun star(k: String) {
+        val f = favs.value
+        favs.value = when {
+            k in f -> f - k
+            f.size >= 4 -> { say("The dock is full — hold Enter on a ★ to take one out first"); return }
+            else -> ALL.filter { it in f || it == k } // keep dock order
+        }
+        prefs.put("dock_favs", favs.value.joinToString(","))
     }
 
     fun answer(yes: Boolean) {
         asking.value = false
-        if (!yes) { sel.value = 5; return } // back to the dock's buttons, on Reboot
+        if (!yes) { sel.value = row().indexOf("reboot").takeIf { it >= 0 } ?: row().lastIndex; return } // back on Reboot (or More)
         shown.value = false
         cam?.let(::reboot)
     }
@@ -350,12 +398,8 @@ fun DockBar(d: Dock, c: Cam, m: Modifier) {
     AnimatedVisibility(d.shown.value, m.padding(bottom = 24.dp), enter = fadeIn(), exit = fadeOut()) {
         Column(Modifier.background(PANEL_BG.copy(alpha = 0.95f), RoundedCornerShape(16.dp)).border(1.dp, BLUE_D.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
             .padding(horizontal = 20.dp, vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            val mic = d.micMuted.value
             val asking = d.asking.value
-            val buttons = if (asking) listOf(null to "Cancel", null to "Yes, reboot")
-            else listOf("ic_dock_shot.xml" to "Screenshot", "ic_dock_rec.xml" to if (c.recAt.value != 0L) "Stop" else "Record",
-                (if (mic == true) "ic_dock_mic_off.xml" else "ic_dock_mic.xml") to when (mic) { true -> "Mic off"; false -> "Mic on"; null -> "Mic …" },
-                "ic_dock_pos.xml" to "Positions", "ic_dock_saved.xml" to "Saved", "ic_dock_reboot.xml" to "Reboot")
+            val buttons = if (asking) listOf(null to "Cancel", null to "Yes, reboot") else d.row().map { d.look(it, c) }
             val chosen = if (asking) d.askSel.value else d.sel.value
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { // PC: smaller than the TV (boss 2026-11-25: mouse)
                 if (asking) BasicText("Reboot ${tagOf(c.name)}?  The picture is gone for about a minute.   ", style = TextStyle(Color.White, 18.sp))

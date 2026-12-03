@@ -46,6 +46,13 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import za.munnik.tapoatv.Zoom.zoomed
+import kotlin.math.pow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.DpSize
@@ -98,6 +105,54 @@ private fun ms() = System.nanoTime() / 1_000_000
 private const val NO_PICTURE = "no picture, retrying…" // a failing stream: after 10 s the tile shows the crossed-out camera
 
 /**
+ * Digital zoom on the big camera or a recording (boss 2026-12-03; the cameras have no zoom lens): 1× (off) to 4×.
+ * Mouse wheel = zoom at the pointer, drag = move; + / − keys; dock "Zoom" = 2×; arrows move (no PTZ while zoomed); Esc = off.
+ * The pan is a fraction of the picture from its centre. A screenshot still saves the whole frame (Dock.shot uses Cam.frame).
+ */
+object Zoom {
+    val z = mutableStateOf(1f)
+    private val fx = mutableStateOf(0f)
+    private val fy = mutableStateOf(0f)
+    val on get() = z.value > 1f
+
+    /** Zoom to [to], keeping the spot at ([ux], [uy]) — fractions from the centre, -0.5..0.5 — where it is. */
+    fun to(to: Float, ux: Float = 0f, uy: Float = 0f) {
+        val old = z.value
+        val n = to.coerceIn(1f, 4f).let { if (it < 1.05f) 1f else it }
+        z.value = n
+        fx.value = clamp(ux - (ux - fx.value) * n / old)
+        fy.value = clamp(uy - (uy - fy.value) * n / old)
+    }
+
+    fun off() = to(1f)
+
+    /** Arrow keys: four presses go from the middle to the edge (like the TV). */
+    fun pan(right: Int, down: Int) = drag(-right * (z.value - 1) / 8, -down * (z.value - 1) / 8)
+
+    fun drag(dx: Float, dy: Float) { fx.value = clamp(fx.value + dx); fy.value = clamp(fy.value + dy) }
+
+    private fun clamp(f: Float) = f.coerceIn(-(z.value - 1) / 2, (z.value - 1) / 2)
+
+    fun text() = "Zoom ${if (z.value % 1f == 0f) z.value.toInt().toString() else String.format(java.util.Locale.US, "%.1f", z.value)}×   ·   wheel or + −   ·   drag or arrows move   ·   Esc off"
+
+    fun Modifier.zoomed() = graphicsLayer {
+        scaleX = z.value; scaleY = z.value
+        translationX = fx.value * size.width; translationY = fy.value * size.height
+    }
+}
+
+/** Mouse on the big picture: wheel = zoom at the pointer, drag = move the zoomed picture. [allowed] false = a panel is open. */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.zoomMouse(allowed: () -> Boolean, changed: () -> Unit) = onPointerEvent(PointerEventType.Scroll) { e ->
+    val ch = e.changes.firstOrNull() ?: return@onPointerEvent
+    if (!allowed() || size.width == 0) return@onPointerEvent
+    Zoom.to(Zoom.z.value * 1.25f.pow(-ch.scrollDelta.y), ch.position.x / size.width - 0.5f, ch.position.y / size.height - 0.5f)
+    changed()
+}.pointerInput(Unit) {
+    detectDragGestures { change, amount -> if (Zoom.on && allowed()) { change.consume(); Zoom.drag(amount.x / size.width, amount.y / size.height) } }
+}
+
+/**
  * One copy only. The HomeBase keeps ONE login per device: a 2nd TapoATV on this PC logs the 1st out, and events arrive late
  * (proven 2026-11-25). The TV and the PC do NOT clash. Held in a top-level val so it stays open as long as the app runs.
  */
@@ -133,7 +188,7 @@ fun main() {
         log("setting from another device: $k = $v")
     }.apply { prefs.keys().forEach { k -> seed(k, prefs.get(k, "")) }; start() }
     // the dock on a big camera (hold Enter / right-click): screenshot, record, mic, neighbours, positions, saved — Dock.kt
-    val dock = Dock({ status.value = it }, { t, ms -> note.value = Note(t, ms = ms) }) { file, clip, cam ->
+    val dock = Dock(prefs, { status.value = it }, { t, ms -> note.value = Note(t, ms = ms) }, { Zoom.to(2f); note.value = Note(Zoom.text()) }) { file, clip, cam ->
         full.value?.let { c -> rec.playFile(file, clip, cam) { muted -> c.sound = !muted } }
     }
     var enterDown = false // Enter acts on release (short) or on its first key repeat (held = the TV's "hold OK")
@@ -145,7 +200,7 @@ fun main() {
     fun close(c: Cam) {
         if (c.recAt.value != 0L) dock.stopRec(c) // TV: leaving full screen stops a recording
         dock.shown.value = false; dock.side.shown.value = false
-        rec.closeAll(); full.value = null; c.sound = false
+        rec.closeAll(); full.value = null; c.sound = false; Zoom.off()
         settle()
     }
     fun recordings(c: Cam) = rec.open(c.name, c.mac) { muted -> c.sound = !muted }
@@ -190,6 +245,14 @@ fun main() {
         dock.side.shown.value -> dock.side.key(e)
         dock.shown.value -> dock.key(e.key)
         rec.isOpen -> rec.panelKey(e.key)
+        // zoom (live or recording): + / − step at the centre; zoomed, the arrows move the picture and Esc = zoom off first
+        e.key in listOf(Key.Plus, Key.Equals, Key.NumPadAdd) -> { Zoom.to(Zoom.z.value.toInt() + 1f); note.value = Note(Zoom.text()); true }
+        e.key in listOf(Key.Minus, Key.NumPadSubtract) -> { Zoom.to(kotlin.math.ceil(Zoom.z.value) - 1f); if (Zoom.on) note.value = Note(Zoom.text()); true }
+        Zoom.on && (e.key == Key.Escape || e.key == Key.Backspace) -> { Zoom.off(); true }
+        Zoom.on && e.key == Key.DirectionLeft -> { Zoom.pan(-1, 0); true }
+        Zoom.on && e.key == Key.DirectionRight -> { Zoom.pan(1, 0); true }
+        Zoom.on && e.key == Key.DirectionUp -> { Zoom.pan(0, -1); true }
+        Zoom.on && e.key == Key.DirectionDown -> { Zoom.pan(0, 1); true }
         rec.playing.value != null -> rec.clipKey(e.key)
         else -> when (e.key) {
             Key.Escape, Key.Backspace -> { close(f); true }
@@ -313,7 +376,9 @@ fun main() {
                 // full screen: no blue frame; red only during an event (boss 2026-11-21, like the TV)
                 // click = recordings panel open / shut (or pause a recording); double-click = back (recording → live → grid)
                 // right-click = the dock (TV: hold OK)
-                if (f != null) Tile(f, Modifier.fillMaxSize().rightClick { if (!rec.isOpen && rec.playing.value == null) dock.open(f) }, ContentScale.Fit, null, false, {
+                LaunchedEffect(rec.playing.value) { Zoom.off() } // live <-> recording starts unzoomed
+                if (f != null) Tile(f, Modifier.fillMaxSize().rightClick { if (!rec.isOpen && rec.playing.value == null) dock.open(f) }
+                    .zoomMouse({ !rec.isOpen && !dock.shown.value && !dock.side.shown.value }) { note.value = Note(Zoom.text()) }, ContentScale.Fit, null, false, {
                     touched()
                     val p = rec.playing.value
                     when {
@@ -326,7 +391,7 @@ fun main() {
                 }) { touched(); if (rec.playing.value != null) rec.stop() else close(f) }
                 val p = rec.playing.value
                 if (f != null && p != null && p.revealed.value) { // a recording covers the live picture
-                    Box(Modifier.fillMaxSize().background(Color.Black)) { p.frame.value?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } }
+                    Box(Modifier.fillMaxSize().clipToBounds().background(Color.Black)) { p.frame.value?.let { Image(it, null, Modifier.fillMaxSize().zoomed(), contentScale = ContentScale.Fit) } }
                     RecordingBar(p, Modifier.align(Alignment.BottomCenter))
                 }
                 if (f != null) {
@@ -385,10 +450,12 @@ private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, t
         focusFrame != null -> Modifier.border(3.dp, focusFrame)
         else -> Modifier
     }
-    Box(m.background(Color.Black).pointerInput(c) { detectTapGestures(onTap = { onClick() }, onDoubleTap = { onDoubleClick() }) }) {
+    Box(m.clipToBounds().background(Color.Black).pointerInput(c) { detectTapGestures(onTap = { onClick() }, onDoubleTap = { onDoubleClick() }) }) {
         // Crop cuts only the BOTTOM: in a window the title bar makes tiles wider than 16:9, and a centred crop cut off the
         // camera's date stamp at the top (boss 2026-11-22: "skuif die feeds af om te compensate vir die balk").
-        c.frame.value?.let { Image(it, null, Modifier.fillMaxSize(), if (scale == ContentScale.Crop) Alignment.TopCenter else Alignment.Center, scale) }
+        // Full screen (Fit) follows the digital zoom.
+        c.frame.value?.let { Image(it, null, if (scale == ContentScale.Fit) Modifier.fillMaxSize().zoomed() else Modifier.fillMaxSize(),
+            if (scale == ContentScale.Crop) Alignment.TopCenter else Alignment.Center, scale) }
         // Asleep battery cam in the grid: say why it is black (boss 2026-12-03). shortcut: says "solar" for every BATTERY_MODELS
         // camera (the boss's C3 = C660 solar); a battery-only model would need its own words.
         if (tag && c.battery && !c.on && c.seen.value == true && c.frame.value == null && c.error.value == null)

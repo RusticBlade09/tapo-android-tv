@@ -519,7 +519,7 @@ fun RecordingBar(p: ClipPlayer, m: Modifier) {
                 BasicText("${mmss(pos)} / ${mmss(len)}", style = TextStyle(GREY, 20.sp))
             }
             Hints(if (p.ended.value) "Space" to "replay" else "Space" to "play / pause",
-                "◀" to "slower", "▶" to "normal speed", "▲" to "recordings", "Esc" to "live")
+                "◀" to "slower", "▶" to "normal speed", "▲" to "recordings", "wheel" to "zoom", "Esc" to "live")
         }
     }
 }
