@@ -63,6 +63,8 @@ class TapoControl(private val host: String, private val creds: Creds) {
             val code = send(JSONObject().put("method", "set").put("video", JSONObject().put("main", JSONObject().put("resolution", res))))
                 .optInt("error_code", 0)
             if (code == -40401 || code == -40421) { stok = null; return@repeat } // session expired: log in again
+            // -40107: the C660 (C3) refuses this set, even its own value (tested 2026-12-03) — say it plainly
+            if (code == -40107) throw IOException("this camera only takes it from the Tapo app")
             if (code != 0) throw IOException("Camera $host: resolution error $code")
             return
         }
