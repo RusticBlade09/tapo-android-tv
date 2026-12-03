@@ -111,7 +111,7 @@ class Side {
 }
 
 /** Every dock button, in dock order (keys saved in prefs dock_favs — the same keys as the TV). */
-private val ALL = listOf("shot", "rec", "zoom", "mic", "pos", "saved", "reboot")
+private val ALL = listOf("shot", "rec", "zoom", "quality", "mic", "pos", "saved", "reboot")
 
 /**
  * The dock on a big camera — hold Enter (TV: hold OK) or right-click. It shows the boss's favourites (max 4, per device, prefs
@@ -135,6 +135,7 @@ class Dock(
         "shot" -> "ic_dock_shot.xml" to "Screenshot"
         "rec" -> "ic_dock_rec.xml" to if (c.recAt.value != 0L) "Stop" else "Record"
         "zoom" -> "ic_dock_zoom.xml" to "Zoom"
+        "quality" -> "ic_dock_quality.xml" to "Quality ${quality.value?.let(::resLabel) ?: "…"}"
         "mic" -> (if (micMuted.value == true) "ic_dock_mic_off.xml" else "ic_dock_mic.xml") to when (micMuted.value) { true -> "Mic off"; false -> "Mic on"; null -> "Mic …" }
         "pos" -> "ic_dock_pos.xml" to "Positions"
         "saved" -> "ic_dock_saved.xml" to "Saved"
@@ -148,13 +149,15 @@ class Dock(
     val side = Side()
     val photo = mutableStateOf<Pair<ImageBitmap, String>?>(null) // a saved photo filling the screen
     val micMuted = mutableStateOf<Boolean?>(null)
+    val quality = mutableStateOf<String?>(null) // the camera's HD resolution, "1920*1080"; null = not known (yet)
     var cam: Cam? = null
 
     private fun say(s: String, ms: Long = 2_500) = sayFor(s, ms)
 
     fun open(c: Cam) {
-        cam = c; sel.value = 0; asking.value = false; shown.value = true; micMuted.value = null
+        cam = c; sel.value = 0; asking.value = false; shown.value = true; micMuted.value = null; quality.value = null
         bg { val m = runCatching { c.control.micMuted() }.getOrNull(); ui { micMuted.value = m } } // the camera's own setting, asked fresh
+        bg { val q = runCatching { c.control.resolutions().first }.getOrNull(); ui { quality.value = q } }
     }
 
     fun key(k: Key): Boolean {
@@ -182,6 +185,7 @@ class Dock(
         "shot" -> shot(c)
         "rec" -> if (c.recAt.value == 0L) startRec(c) else stopRec(c)
         "zoom" -> zoom()
+        "quality" -> quality(c)
         "mic" -> mic(c)
         "pos" -> positions(c)
         else -> saved()
@@ -264,6 +268,27 @@ class Dock(
 
     // Neighbours button REMOVED (boss 2026-12-01: "steek weg"): events never enlarge any more, so it did nothing. The old
     // code (tick list, prefs near_<ip> both ways + sync) is in git before this change, in Dock.kt neighbours().
+
+    // ---------- Quality (boss 2026-12-03, resolution only): the CAMERA's own HD resolution ----------
+    // List = what this camera can do, ✓ on the one it uses now. Changes the camera itself (Tapo app + hub recordings too);
+    // our stream is then opened again so the new size shows.
+    private fun quality(c: Cam) {
+        val tag = tagOf(c.name)
+        slow("Loading $tag quality…", { c.control.resolutions() }) { (now, can) ->
+            side.list("$tag · quality", listOf("Enter" to "choose", "Esc" to "back"),
+                can.map { SideRow((if (it == now) "✓   " else "      ") + resLabel(it)) }, { side.shown.value = false; shown.value = true }) { i ->
+                side.shown.value = false
+                if (can[i] == now) say("$tag is already ${resLabel(now)}")
+                else slow("Setting $tag to ${resLabel(can[i])}…", { c.control.setResolution(can[i]) }) {
+                    log("quality $tag ${resLabel(can[i])}: ok")
+                    quality.value = can[i]
+                    say("✓  $tag is now ${resLabel(can[i])}")
+                    c.play()
+                }
+            }
+            side.sel.value = maxOf(0, can.indexOf(now))
+        }
+    }
 
     // ---------- Positions: PTZ presets stored ON the camera (the Tapo app shows the same list) ----------
     private fun positions(c: Cam) = slow("Loading positions…", { c.control.presets() }) { list -> posList(c, list) }

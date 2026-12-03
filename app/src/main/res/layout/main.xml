@@ -258,6 +258,7 @@
         android:visibility="gone">
 
         <TextView
+            android:id="@+id/moreTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:fontFamily="sans-serif-medium"
@@ -304,6 +305,8 @@
             <TextView android:id="@+id/dockRec" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_rec" android:text="Record" />
             <!-- digital zoom on the picture (the cameras have no zoom lens): arrows move, OK = more, BACK = off -->
             <TextView android:id="@+id/dockZoom" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_zoom" android:text="Zoom" />
+            <!-- the camera's own HD resolution (boss 2026-12-03); shows it ("1080p"), OK = list of what the camera can do -->
+            <TextView android:id="@+id/dockQuality" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_quality" android:text="Quality" />
             <!-- the camera's own microphone; shows its state, OK flips it -->
             <TextView android:id="@+id/dockMic" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_mic" android:text="Mic" />
             <!-- neighbour cameras: hidden on the TV since chat 10 (events no longer show the group); makes room for Reboot.

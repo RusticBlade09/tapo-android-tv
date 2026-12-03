@@ -44,6 +44,31 @@ class TapoControl(private val host: String, private val creds: Creds) {
             JSONObject().put("microphone", JSONObject().put("mute", if (mute) "on" else "off"))))
     }
 
+    /** The camera's main (HD) stream: its resolution now ("1280*720") + every one it can do, biggest first. */
+    fun resolutions(): Pair<String, List<String>> {
+        val now = call("getVideoQualities", JSONObject().put("method", "get").put("video", JSONObject().put("name", JSONArray().put("main"))))
+            .getJSONObject("video").getJSONObject("main").getString("resolution")
+        val can = call("getVideoCapability", JSONObject().put("method", "get").put("video_capability", JSONObject().put("name", "main")))
+            .getJSONObject("video_capability").getJSONObject("main").getJSONArray("resolutions")
+        return now to (0 until can.length()).map { can.getString(it) }
+    }
+
+    /**
+     * Sets the camera's main stream resolution (boss 2026-12-03). Changes the CAMERA itself (Tapo app + hub recordings too).
+     * Proven on C2: only a DIRECT "set" works; inside multipleRequest the camera answers -40210 (README "CHAT 16").
+     */
+    fun setResolution(res: String) {
+        repeat(3) {
+            if (stok == null) login()
+            val code = send(JSONObject().put("method", "set").put("video", JSONObject().put("main", JSONObject().put("resolution", res))))
+                .optInt("error_code", 0)
+            if (code == -40401 || code == -40421) { stok = null; return@repeat } // session expired: log in again
+            if (code != 0) throw IOException("Camera $host: resolution error $code")
+            return
+        }
+        throw IOException("Camera $host: login keeps expiring")
+    }
+
     /** Restarts the camera (pytapo reboot): its picture is gone for about a minute. */
     fun reboot() {
         call("rebootDevice", JSONObject().put("system", JSONObject().put("reboot", "null")))
@@ -214,4 +239,12 @@ class TapoControl(private val host: String, private val creds: Creds) {
             }), SecureRandom())
         }
     }
+}
+
+/** "1920*1080" → "1080p", "2880*1620" → "3K", "3840*2160" → "4K" (the Tapo app's own words for those). */
+fun resLabel(res: String): String = when (val h = res.substringAfter('*').toIntOrNull()) {
+    null -> res
+    2160 -> "4K"
+    1620 -> "3K"
+    else -> "${h}p"
 }

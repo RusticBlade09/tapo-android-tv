@@ -84,7 +84,7 @@ class MainActivity : Activity() {
         }
     }
     // every dock button (key in prefs dock_favs → view), in dock order; Neighbours stays hidden on the TV
-    private val dockButtons = listOf("shot" to R.id.dockShot, "rec" to R.id.dockRec, "zoom" to R.id.dockZoom, "mic" to R.id.dockMic,
+    private val dockButtons = listOf("shot" to R.id.dockShot, "rec" to R.id.dockRec, "zoom" to R.id.dockZoom, "quality" to R.id.dockQuality, "mic" to R.id.dockMic,
         "pos" to R.id.dockPos, "saved" to R.id.dockSaved, "reboot" to R.id.dockReboot)
     private val more by lazy {
         MorePanel(this, dockButtons, { note(it) }, { dockFavs() }, { showDock(R.id.dockMore) }) { id ->
@@ -113,6 +113,7 @@ class MainActivity : Activity() {
         findViewById<View>(R.id.dockReboot).setOnClickListener { full?.let { askReboot(it) } }
         findViewById<View>(R.id.dockZoom).setOnClickListener { hideDock(); full?.let { zoomTo(it, 2f) } }
         findViewById<View>(R.id.dockMore).setOnClickListener { hideDock(); more.open() }
+        findViewById<View>(R.id.dockQuality).setOnClickListener { hideDock(); full?.let { quality(it) } }
         findViewById<View>(R.id.dockNo).setOnClickListener {
             dockAsk(false)
             findViewById<View>(R.id.dockReboot).let { if (it.visibility == View.VISIBLE) it else findViewById(R.id.dockMore) }.requestFocus()
@@ -713,9 +714,11 @@ class MainActivity : Activity() {
         findViewById<View>(if (focus != 0) focus else dockButtons.map { it.second }.firstOrNull { findViewById<View>(it).visibility == View.VISIBLE } ?: R.id.dockMore).requestFocus()
         val cam = full ?: return
         micLabel(null) // asked fresh each time: the Tapo app may have changed it
+        findViewById<TextView>(R.id.dockQuality).text = "Quality"
         bg.execute {
             val m = runCatching { cam.control?.micMuted() }.getOrNull()
-            main.post { if (full === cam) micLabel(m) }
+            val r = runCatching { cam.control?.resolutions()?.first }.getOrNull()
+            main.post { if (full === cam) { micLabel(m); if (r != null) findViewById<TextView>(R.id.dockQuality).text = "Quality ${resLabel(r)}" } }
         }
     }
 
@@ -738,6 +741,42 @@ class MainActivity : Activity() {
                 if (err == null) micMuted = !muted
                 note(err?.let { "⚠  Microphone: ${it.message}" } ?: if (!muted) "Camera microphone OFF" else "Camera microphone ON")
             }
+        }
+    }
+
+    // ---------- Quality (boss 2026-12-03, resolution only): the CAMERA's own HD resolution ----------
+    // List = what this camera can do (getVideoCapability), ✓ on the one it uses now. Changing it changes the camera itself
+    // (the Tapo app and the hub's recordings too); the full-screen stream is then opened again.
+    private fun quality(cam: Cam) {
+        val ctl = cam.control ?: run { note("⚠  No connection to ${cam.name}"); return }
+        val tag = tagOf(cam.name)
+        status("Loading $tag quality…", busy = true)
+        val t0 = SystemClock.uptimeMillis()
+        bg.execute {
+            val r = runCatching { ctl.resolutions() }
+            main.postDelayed({ // the spinner card stays at least 2.5 s
+                status(null)
+                if (full !== cam) return@postDelayed
+                r.onFailure { note("⚠  Quality: ${it.message}") }.onSuccess { (now, can) ->
+                    more.choose("$tag · quality", can.map { (if (it == now) "✓   " else "      ") + resLabel(it) }, can.indexOf(now)) { i ->
+                        if (can[i] != now) setQuality(cam, ctl, can[i]) else note("$tag is already ${resLabel(now)}")
+                    }
+                }
+            }, maxOf(0L, 2_500L - (SystemClock.uptimeMillis() - t0)))
+        }
+    }
+
+    private fun setQuality(cam: Cam, ctl: TapoControl, res: String) {
+        val tag = tagOf(cam.name)
+        status("Setting $tag to ${resLabel(res)}…", busy = true)
+        val t0 = SystemClock.uptimeMillis()
+        bg.execute {
+            val err = runCatching { ctl.setResolution(res) }.exceptionOrNull()
+            android.util.Log.d("events", "quality $tag ${resLabel(res)}: ${err?.message ?: "ok"}")
+            main.postDelayed({
+                note(err?.let { "⚠  Quality $tag: ${it.message}" } ?: "✓  $tag is now ${resLabel(res)}")
+                if (err == null && full === cam && cam.clip == null) play(cam, hd = true) // the new size from the next key frame
+            }, maxOf(0L, 2_500L - (SystemClock.uptimeMillis() - t0)))
         }
     }
 
