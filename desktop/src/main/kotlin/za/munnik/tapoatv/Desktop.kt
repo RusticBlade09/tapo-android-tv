@@ -107,13 +107,29 @@ private const val NO_PICTURE = "no picture, retrying…" // a failing stream: af
 /**
  * Digital zoom on the big camera or a recording (boss 2026-12-03; the cameras have no zoom lens): 1× (off) to 4×.
  * Mouse wheel = zoom at the pointer, drag = move; + / − keys; dock "Zoom" = 2×; arrows move (no PTZ while zoomed); Esc = off.
- * The pan is a fraction of the picture from its centre. A screenshot still saves the whole frame (Dock.shot uses Cam.frame).
+ * The pan is a fraction of the zoomed box from its centre. A screenshot saves only the part on screen ([part], Dock.shot).
  */
 object Zoom {
     val z = mutableStateOf(1f)
     private val fx = mutableStateOf(0f)
     private val fy = mutableStateOf(0f)
+    internal var box = androidx.compose.ui.unit.IntSize.Zero // the zoomed picture's box (the window: Fit leaves bars beside the picture)
     val on get() = z.value > 1f
+
+    /** The part of a [w] x [h] frame that is on screen now, in frame pixels (the whole frame at 1×). */
+    fun part(w: Int, h: Int): java.awt.Rectangle {
+        if (!on || box.width == 0) return java.awt.Rectangle(0, 0, w, h)
+        val s = minOf(box.width.toFloat() / w, box.height.toFloat() / h) // Fit: frame px → box px
+        val left0 = (box.width - w * s) / 2; val top0 = (box.height - h * s) / 2 // the bars
+        // what the box shows, in unzoomed box px, then in frame px
+        val cx = box.width / 2f - fx.value * box.width / z.value
+        val cy = box.height / 2f - fy.value * box.height / z.value
+        val x0 = ((cx - box.width / (2 * z.value) - left0) / s).toInt().coerceIn(0, w - 1)
+        val y0 = ((cy - box.height / (2 * z.value) - top0) / s).toInt().coerceIn(0, h - 1)
+        val x1 = ((cx + box.width / (2 * z.value) - left0) / s).toInt().coerceIn(x0 + 1, w)
+        val y1 = ((cy + box.height / (2 * z.value) - top0) / s).toInt().coerceIn(y0 + 1, h)
+        return java.awt.Rectangle(x0, y0, x1 - x0, y1 - y0)
+    }
 
     /** Zoom to [to], keeping the spot at ([ux], [uy]) — fractions from the centre, -0.5..0.5 — where it is. */
     fun to(to: Float, ux: Float = 0f, uy: Float = 0f) {
@@ -136,6 +152,7 @@ object Zoom {
     fun text() = "Zoom ${if (z.value % 1f == 0f) z.value.toInt().toString() else String.format(java.util.Locale.US, "%.1f", z.value)}×   ·   wheel or + −   ·   drag or arrows move   ·   Esc off"
 
     fun Modifier.zoomed() = graphicsLayer {
+        box = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt())
         scaleX = z.value; scaleY = z.value
         translationX = fx.value * size.width; translationY = fy.value * size.height
     }

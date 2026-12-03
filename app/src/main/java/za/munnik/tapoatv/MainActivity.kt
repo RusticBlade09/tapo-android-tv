@@ -859,7 +859,7 @@ class MainActivity : Activity() {
 
     // ---------- digital zoom (boss 2026-12-03): the cameras have no zoom lens, so we enlarge the picture ----------
     // Dock "Zoom" (live) or ▼ (recording) = 2×. Then OK = 3×, 4×, back to 1×; arrows move the picture; BACK = off.
-    // A screenshot still saves the whole picture (TextureView.getBitmap ignores the view's scale).
+    // A screenshot saves only the zoomed part (boss 2026-12-03; screenshot() crops — getBitmap itself ignores the view's scale).
     private var zoom = 1f
 
     private fun zoomTo(cam: Cam, z: Float) {
@@ -934,8 +934,17 @@ class MainActivity : Activity() {
     private fun screenshot(cam: Cam) {
         val tv = cam.view.videoSurfaceView as? TextureView
         val size = cam.player?.videoSize
-        val bmp = if (size != null && size.width > 0) tv?.getBitmap(size.width, size.height) else tv?.bitmap
-        if (bmp == null) { note("⚠  No picture yet"); return }
+        val whole = if (size != null && size.width > 0) tv?.getBitmap(size.width, size.height) else tv?.bitmap
+        if (whole == null || tv == null) { note("⚠  No picture yet"); return }
+        // zoomed: save only the part on screen (boss 2026-12-03). The TextureView is the picture itself (resize fit),
+        // so its scale + translation map straight onto the frame.
+        val bmp = if (zoom <= 1f || tv.width == 0) whole else {
+            val w = (whole.width / zoom).toInt()
+            val h = (whole.height / zoom).toInt()
+            val x = ((0.5f - tv.translationX / (tv.width * zoom)) * whole.width - w / 2f).toInt().coerceIn(0, whole.width - w)
+            val y = ((0.5f - tv.translationY / (tv.height * zoom)) * whole.height - h / 2f).toInt().coerceIn(0, whole.height - h)
+            Bitmap.createBitmap(whole, x, y, w, h)
+        }
         val name = "${cam.name}_${stamp.format(Date())}.jpg"
         bg.execute { // JPEG of a 1080p frame is slow on this box: off the main thread
             val r = runCatching {

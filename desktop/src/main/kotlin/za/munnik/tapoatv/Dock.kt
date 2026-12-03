@@ -230,7 +230,8 @@ class Dock(
         bg {
             val r = runCatching {
                 val a = img.toAwtImage()
-                val rgb = BufferedImage(a.width, a.height, BufferedImage.TYPE_INT_RGB).apply { graphics.drawImage(a, 0, 0, null) } // JPEG has no alpha
+                val p = Zoom.part(a.width, a.height) // zoomed: only the part on screen (boss 2026-12-03)
+                val rgb = BufferedImage(p.width, p.height, BufferedImage.TYPE_INT_RGB).apply { graphics.drawImage(a, -p.x, -p.y, null) } // JPEG has no alpha
                 PICS.mkdirs()
                 ImageIO.write(rgb, "jpg", File(PICS, "${c.name}_${LocalDateTime.now().format(STAMP)}.jpg"))
             }
