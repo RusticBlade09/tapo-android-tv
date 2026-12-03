@@ -40,7 +40,7 @@ import java.util.concurrent.Executors
 var sync: SettingsSync? = null
 
 class MainActivity : Activity() {
-    private class Cam(val ip: String, val tile: FrameLayout, val view: PlayerView, val label: TextView, val asleep: TextView, val down: TextView) {
+    private class Cam(val ip: String, val tile: FrameLayout, val view: PlayerView, val label: TextView, val asleep: TextView, val down: TextView, val batt: TextView) {
         var player: ExoPlayer? = null
         var control: TapoControl? = null
         var name = ip
@@ -50,6 +50,7 @@ class MainActivity : Activity() {
         var battery = false // sleeps in the grid (BATTERY_MODELS)
         var seenAt = 0L // uptime it last answered while asleep (Scanner.isTapo) or last streamed; 0 = never
         var checked = false // asleep: asked at least once whether it answers
+        var battAt = 0L // uptime its battery was last read (battery cams, every BATTERY_EVERY_MS)
         @Volatile var lastFrame = 0L // uptime of the newest live frame of this player; 0 = none yet
         @Volatile var firstFrame = 0L // uptime of this player's first frame (a new stream jerks for a few seconds)
         var stalled = false // picture stood still > 3 s, or jerked > 1 s: flashing yellow frame until the new stream shows frames (min 3 s)
@@ -217,6 +218,7 @@ class MainActivity : Activity() {
                     cam.control = ctl
                     info?.optString("device_alias")?.takeIf { it.isNotEmpty() }?.let { cam.name = it; if (cam !== full) cam.label.text = tagOf(it) }
                     info?.optString("mac")?.takeIf { it.isNotEmpty() }?.let { cam.mac = it }
+                    if (cam.battery) batteryOf(info)?.let { cam.battAt = SystemClock.uptimeMillis(); showBattery(cam, it) } // the scan just read it
                 } else { releaseAll(); showGrid(found) }
                 liveCheck()
             }
@@ -271,19 +273,21 @@ class MainActivity : Activity() {
         val shown = roster.drop(page * 4).take(4)
         shown.forEachIndexed { i, (ip, ctl, info) ->
             val t = tiles[i]
-            val cam = Cam(ip, t, t.getChildAt(0) as PlayerView, t.getChildAt(1) as TextView, t.getChildAt(2) as TextView, t.getChildAt(3) as TextView)
+            val cam = Cam(ip, t, t.getChildAt(0) as PlayerView, t.getChildAt(1) as TextView, t.getChildAt(2) as TextView, t.getChildAt(3) as TextView, t.getChildAt(4) as TextView)
             showDown(cam, false) // the tile views stay, the Cam is new: no graphic left over from another camera
             cam.control = ctl
             cam.name = info?.optString("device_alias")?.takeIf { it.isNotEmpty() } ?: prefs.getString("name_$ip", null) ?: ip
             cam.mac = info?.optString("mac")?.takeIf { it.isNotEmpty() } ?: prefs.getString("mac_$ip", "")!!
             cam.battery = (info?.optString("device_model")?.takeIf { it.isNotEmpty() } ?: prefs.getString("model_$ip", "")) in BATTERY_MODELS
+            cam.batt.visibility = View.GONE // the tile may have shown another camera's battery
+            if (cam.battery) batteryOf(info)?.let { cam.battAt = SystemClock.uptimeMillis(); showBattery(cam, it) } // the scan just read it
             cams += cam
             t.foreground = frameOf(cam) // a new page: no yellow left over from the old one
             t.isFocusable = true
             t.setOnClickListener { if (full == null) openFull(cam) }
             gridPlay(cam)
         }
-        tiles.drop(shown.size).forEach { it.isFocusable = false; it.getChildAt(1).visibility = View.GONE; it.getChildAt(2).visibility = View.GONE; it.getChildAt(3).visibility = View.GONE; it.foreground = getDrawable(R.drawable.focus) }
+        tiles.drop(shown.size).forEach { it.isFocusable = false; it.getChildAt(1).visibility = View.GONE; it.getChildAt(2).visibility = View.GONE; it.getChildAt(3).visibility = View.GONE; it.getChildAt(4).visibility = View.GONE; it.foreground = getDrawable(R.drawable.focus) }
         tiles[0].requestFocus()
         pageLabel()
     }
@@ -346,8 +350,30 @@ class MainActivity : Activity() {
                     }
                 }
             }.start()
+            // battery cams, asleep or live: their charge on the tile (boss 2026-12-03), read every 5 min (one login, no stream)
+            val now = SystemClock.uptimeMillis()
+            val due = cams.filter { it.battery && it.control != null && (it.battAt == 0L || now - it.battAt > BATTERY_EVERY_MS) }
+            due.forEach { it.battAt = now }
+            if (due.isNotEmpty()) Thread {
+                val read = due.map { c -> c to batteryOf(runCatching { c.control?.basicInfo() }.onFailure { e -> android.util.Log.w("events", "${c.name} battery read: $e") }.getOrNull()) }
+                main.post {
+                    read.forEach { (c, b) ->
+                        if (b != null) showBattery(c, b)
+                        else { c.battAt = SystemClock.uptimeMillis() - BATTERY_EVERY_MS + 60_000; android.util.Log.i("events", "${c.name} battery: no answer, again in 1 min") }
+                    }
+                }
+            }.start()
             main.postDelayed(this, SEEN_CHECK_MS)
         }
+    }
+
+    /** "96%" pill bottom-left with a battery (bolt = charging); amber when low. Grid and full screen. */
+    private fun showBattery(cam: Cam, b: Battery) {
+        cam.batt.text = "${b.percent}%"
+        cam.batt.setTextColor(if (b.low) 0xFFFFB300.toInt() else 0xFFFFFFFF.toInt()) // amber: red = events, yellow = stall
+        cam.batt.setCompoundDrawablesRelativeWithIntrinsicBounds(if (b.charging) R.drawable.ic_tile_battery_charging else R.drawable.ic_tile_battery, 0, 0, 0)
+        cam.batt.visibility = View.VISIBLE
+        android.util.Log.i("events", "${cam.name} battery ${b.percent}%${if (b.charging) " charging" else ""}${if (b.low) " LOW" else ""}")
     }
 
     private fun play(cam: Cam, hd: Boolean, clip: Clip? = null) {

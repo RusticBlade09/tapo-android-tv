@@ -357,6 +357,16 @@ fun main() {
                 if (s != c.seen.value) log("${c.name} ${if (s) "seen" else "NOT seen"} (asleep)")
                 SwingUtilities.invokeLater { c.seen.value = s }
             }
+            // battery cams, asleep or live: their charge on the tile, every 5 min (one login, no stream)
+            cams.toList().filter { it.battery && (it.battAt == 0L || ms() - it.battAt > BATTERY_EVERY_MS) }.forEach { c ->
+                c.battAt = ms()
+                val b = batteryOf(c.control.info())
+                if (b == null) { c.battAt = ms() - BATTERY_EVERY_MS + 60_000; log("${c.name} battery: no answer, again in 1 min") }
+                else {
+                    log("${c.name} battery ${b.percent}%${if (b.charging) " charging" else ""}${if (b.low) " LOW" else ""}")
+                    SwingUtilities.invokeLater { c.batt.value = b }
+                }
+            }
             Thread.sleep(SEEN_CHECK_MS)
         }
     }.apply { isDaemon = true }.start()
@@ -491,6 +501,15 @@ private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, t
                 Spacer(Modifier.height(8.dp))
                 BasicText("Retrying… check its power and Wi-Fi.",
                     style = TextStyle(color = Color(0xFFBDC1C6), fontSize = 20.sp, textAlign = TextAlign.Center))
+            }
+        }
+        // battery cams: "96%" pill bottom-left, grid AND full screen (boss 2026-12-03); amber when low (red = events)
+        if (c.battery) c.batt.value?.let { b ->
+            Row(Modifier.align(Alignment.BottomStart).padding(8.dp).background(CARD, RoundedCornerShape(12.dp))
+                .padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Image(painterResource(if (b.charging) "ic_tile_battery_charging.xml" else "ic_tile_battery.xml"), null, Modifier.size(22.dp))
+                Spacer(Modifier.width(6.dp))
+                BasicText("${b.percent}%", style = TextStyle(color = if (b.low) Color(0xFFFFB300) else Color.White, fontSize = 18.sp))
             }
         }
         Box(Modifier.fillMaxSize().then(border))
@@ -635,6 +654,8 @@ class Cam(val ip: String, val name: String, @Volatile var mac: String, private v
     @Volatile var everOk = false // had a picture / answered since the app started: "disconnected", else "not found"
     @Volatile var downSince = 0L // ms() of the first failure of this outage; 0 = working
     val down = mutableStateOf(false) // the app can't reach it (10 s) → crossed-out camera graphic (boss 2026-12-03)
+    val batt = mutableStateOf<Battery?>(null) // battery cams: charge on the tile (boss 2026-12-03)
+    @Volatile var battAt = 0L // ms() it was last read; every BATTERY_EVERY_MS
 
     fun wake() { if (!on) play() }
 

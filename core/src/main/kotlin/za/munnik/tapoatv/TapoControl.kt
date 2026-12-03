@@ -100,10 +100,12 @@ class TapoControl(private val host: String, private val creds: Creds) {
     }
 
     /** basic_info (device_alias, device_model, …), or null if the camera won't let us in. */
-    fun info(): JSONObject? = runCatching {
+    fun info(): JSONObject? = runCatching { basicInfo() }.getOrNull()
+
+    /** Same as [info], but says why it failed. */
+    fun basicInfo(): JSONObject =
         call("getDeviceInfo", JSONObject().put("device_info", JSONObject().put("name", JSONArray().put("basic_info"))))
             .getJSONObject("device_info").getJSONObject("basic_info")
-    }.getOrNull()
 
     /** H500 hub only: cameras that record to it (device_id, mac, alias). They are NOT in getChildDeviceList. */
     fun hubCameras(): List<JSONObject> {

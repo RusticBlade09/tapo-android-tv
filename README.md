@@ -17,6 +17,7 @@ Everything is **local**: the apps talk straight to the cameras and the hub on yo
 - Stays close to live: if Wi-Fi hiccups, the picture catches up by itself instead of falling further behind.
 - **Battery / solar cameras** (C400–C660 family) sleep in the grid to save their battery and wake when opened or on
   their event. The tile explains it, but only while the app can actually reach the camera.
+- Battery cameras show their **charge** (e.g. "96%", a bolt while charging, amber when low) on the tile and in full screen.
 
 **Warnings on the tile**
 - **Flashing yellow frame**: the picture froze or jerked (it reconnects by itself; repeated freezes = a hint to reboot).

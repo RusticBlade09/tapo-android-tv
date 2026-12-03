@@ -21,6 +21,17 @@ val BATTERY_MODELS = setOf("C400", "C402", "C410", "C420", "C425", "C460", "C660
 const val SEEN_FOR_MS = 60_000L
 const val SEEN_CHECK_MS = 20_000L
 
+/** A battery cam's charge, shown on its tile (boss 2026-12-03). Read from getDeviceInfo every [BATTERY_EVERY_MS]. */
+class Battery(val percent: Int, val charging: Boolean, val low: Boolean)
+const val BATTERY_EVERY_MS = 300_000L
+
+/** From TapoControl.info() (basic_info): C660 says battery_percent 96, battery_charging "NO", low_battery false. Null = no battery. */
+fun batteryOf(info: org.json.JSONObject?): Battery? {
+    val p = info?.optInt("battery_percent", -1)?.takeIf { it in 0..100 } ?: return null
+    val ch = info.optString("battery_charging") // shortcut: only "NO" seen so far; anything else counts as charging
+    return Battery(p, ch.isNotEmpty() && !ch.equals("NO", true), info.optBoolean("low_battery") || p < 20)
+}
+
 /** Finds Tapo cameras: anything on our /24 whose port 8800 answers POST /stream with a Digest challenge. */
 object Scanner {
     fun myIp(): String? = NetworkInterface.getNetworkInterfaces().toList()

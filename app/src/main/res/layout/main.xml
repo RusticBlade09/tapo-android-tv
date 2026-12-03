@@ -18,12 +18,14 @@
                 <TextView style="@style/Label" />
                 <TextView style="@style/Asleep" />
                 <TextView style="@style/Down" />
+                <TextView style="@style/Battery" />
             </FrameLayout>
             <FrameLayout android:id="@+id/tile1" style="@style/Tile">
                 <androidx.media3.ui.PlayerView style="@style/Video" app:use_controller="false" app:resize_mode="fit" app:shutter_background_color="#111" />
                 <TextView style="@style/Label" />
                 <TextView style="@style/Asleep" />
                 <TextView style="@style/Down" />
+                <TextView style="@style/Battery" />
             </FrameLayout>
         </LinearLayout>
 
@@ -33,12 +35,14 @@
                 <TextView style="@style/Label" />
                 <TextView style="@style/Asleep" />
                 <TextView style="@style/Down" />
+                <TextView style="@style/Battery" />
             </FrameLayout>
             <FrameLayout android:id="@+id/tile3" style="@style/Tile">
                 <androidx.media3.ui.PlayerView style="@style/Video" app:use_controller="false" app:resize_mode="fit" app:shutter_background_color="#111" />
                 <TextView style="@style/Label" />
                 <TextView style="@style/Asleep" />
                 <TextView style="@style/Down" />
+                <TextView style="@style/Battery" />
             </FrameLayout>
         </LinearLayout>
     </LinearLayout>
