@@ -717,9 +717,20 @@ class MainActivity : Activity() {
                 // back: frames flow again — the yellow stays at least 3 s, a quick reconnect would hide it (seen: 0.6 s)
                 if (cam.stalled && cam.lastFrame > 0 && now - cam.lastFrame < 1_000 && now - cam.stalledAt > 3_000) unstall(cam)
                 if (cam.stalled && cam.ip !in marked) cam.tile.foreground?.mutate()?.alpha = if (blink) 255 else 0
+                if (p != null && cam.clip == null && p.playerError == null && cam.lastFrame > 0) catchUp(cam, p)
             }
             main.postDelayed(this, 500)
         }
+    }
+
+    // Catch-up (boss 2026-12-03: "the grid falls 1–4 s behind my phone", worst on 2.4 GHz Wi-Fi): after every hiccup the player
+    // went on from where it was, so the delay only grew. Picture waiting in the buffer = how far behind live we are →
+    // play 1.2x while more than 0.8 s waits, back to 1x under 0.4 s.
+    private fun catchUp(cam: Cam, p: ExoPlayer) {
+        val behind = p.bufferedPosition - p.currentPosition
+        val fast = p.playbackParameters.speed > 1f
+        if (!fast && behind > 800) p.setPlaybackSpeed(1.2f) else if (fast && behind < 400) p.setPlaybackSpeed(1f) else return
+        android.util.Log.d("gap", "catch-up ${tagOf(cam.name)} ${if (fast) "off" else "on"}, $behind ms behind")
     }
 
     /** A jerk (pause 1–3 s, the picture moved on by itself): the same flashing yellow for 3 s, no reconnect, not counted. */
