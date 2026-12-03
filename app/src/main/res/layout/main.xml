@@ -246,6 +246,45 @@
             android:listSelector="@drawable/card_focus" />
     </LinearLayout>
 
+    <!-- Dock "More": every dock button; OK = do it, hold OK = star it into the dock (max 4). Same look as the other panels. -->
+    <LinearLayout
+        android:id="@+id/morePanel"
+        android:layout_width="500dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="end"
+        android:orientation="vertical"
+        android:padding="24dp"
+        android:background="#202124"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:text="More"
+            android:textColor="#FFF"
+            android:textSize="28sp" />
+
+        <TextView
+            android:id="@+id/moreHints"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:layout_marginBottom="16dp"
+            android:textColor="#CFD8DC"
+            android:textSize="20sp" />
+
+        <ListView
+            android:id="@+id/moreList"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:divider="@android:color/transparent"
+            android:dividerHeight="12dp"
+            android:drawSelectorOnTop="true"
+            android:listSelector="@drawable/card_focus" />
+    </LinearLayout>
+
     <!-- Dock: hold OK in full-screen live. Same floating panel as the recording bar below. Left/Right choose, OK does it, Back closes. -->
     <LinearLayout
         android:id="@+id/dock"
@@ -263,6 +302,8 @@
         <LinearLayout android:id="@+id/dockRow" android:layout_width="wrap_content" android:layout_height="wrap_content">
             <TextView android:id="@+id/dockShot" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_shot" android:text="Screenshot" />
             <TextView android:id="@+id/dockRec" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_rec" android:text="Record" />
+            <!-- digital zoom on the picture (the cameras have no zoom lens): arrows move, OK = more, BACK = off -->
+            <TextView android:id="@+id/dockZoom" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_zoom" android:text="Zoom" />
             <!-- the camera's own microphone; shows its state, OK flips it -->
             <TextView android:id="@+id/dockMic" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_mic" android:text="Mic" />
             <!-- neighbour cameras: hidden on the TV since chat 10 (events no longer show the group); makes room for Reboot.
@@ -274,6 +315,8 @@
             <TextView android:id="@+id/dockSaved" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_saved" android:text="Saved" />
             <!-- restart the camera (asks first, right here in the dock) -->
             <TextView android:id="@+id/dockReboot" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_reboot" android:text="Reboot" />
+            <!-- boss 2026-12-03: the dock shows only his 4 favourites (prefs dock_favs) + More = all of them, hold OK = star -->
+            <TextView android:id="@+id/dockMore" style="@style/DockButton" android:drawableStart="@drawable/ic_dock_more" android:text="More" />
         </LinearLayout>
 
         <!-- "Are you sure?" for Reboot camera: in the dock, not a pop-up over the picture; Cancel is focused first -->

@@ -83,6 +83,16 @@ class MainActivity : Activity() {
             full?.let { c -> if (on) play(c, hd = true) else { c.player?.release(); c.player = null } }
         }
     }
+    // every dock button (key in prefs dock_favs → view), in dock order; Neighbours stays hidden on the TV
+    private val dockButtons = listOf("shot" to R.id.dockShot, "rec" to R.id.dockRec, "zoom" to R.id.dockZoom, "mic" to R.id.dockMic,
+        "pos" to R.id.dockPos, "saved" to R.id.dockSaved, "reboot" to R.id.dockReboot)
+    private val more by lazy {
+        MorePanel(this, dockButtons, { note(it) }, { dockFavs() }, { showDock(R.id.dockMore) }) { id ->
+            full?.tile?.requestFocus()
+            if (id == R.id.dockReboot) showDock() // its "Are you sure?" row lives in the dock
+            findViewById<View>(id).performClick()
+        }
+    }
     private val clipTime = SimpleDateFormat("EEE HH:mm:ss", Locale.US)
     private var clipLoadStart = 0L // when the "Loading recording…" spinner appeared
     private var okHeld = false // OK went down in full-screen live: release = recordings, hold = dock
@@ -101,7 +111,12 @@ class MainActivity : Activity() {
         }
         findViewById<View>(R.id.dockSaved).setOnClickListener { hideDock(); gal.open() }
         findViewById<View>(R.id.dockReboot).setOnClickListener { full?.let { askReboot(it) } }
-        findViewById<View>(R.id.dockNo).setOnClickListener { dockAsk(false); findViewById<View>(R.id.dockReboot).requestFocus() }
+        findViewById<View>(R.id.dockZoom).setOnClickListener { hideDock(); full?.let { zoomTo(it, 2f) } }
+        findViewById<View>(R.id.dockMore).setOnClickListener { hideDock(); more.open() }
+        findViewById<View>(R.id.dockNo).setOnClickListener {
+            dockAsk(false)
+            findViewById<View>(R.id.dockReboot).let { if (it.visibility == View.VISIBLE) it else findViewById(R.id.dockMore) }.requestFocus()
+        }
         findViewById<View>(R.id.dockYes).setOnClickListener { hideDock(); full?.let { reboot(it) } }
         bg.execute { trim() }
         findViewById<TextView>(R.id.dockHints).text = hints("◀ ▶" to "choose", "OK" to "do it", "BACK" to "close")
@@ -340,6 +355,7 @@ class MainActivity : Activity() {
         // a recording to the box only follows the HD live picture (a reconnect keeps it going)
         if (rec?.ip == cam.ip && (clip != null || !hd)) stopRec()
         if (clip != null) hideDock()
+        if (cam === full && clip != cam.clip) zoomTo(cam, 1f) // live <-> recording starts unzoomed; a reconnect keeps the zoom
         cam.clip = clip
         cam.label.text = tagOf(cam.name)
         cam.asleep.visibility = View.GONE // playing: no "asleep" graphic
@@ -440,7 +456,7 @@ class MainActivity : Activity() {
         findViewById<TextView>(R.id.clipTitle).text = "$state   ·   ${cam.name}   ·   ${clipTime.format(Date(clip.start * 1000))}$speed"
         findViewById<TextView>(R.id.clipHints).text = hints(
             "OK" to if (p.playbackState == Player.STATE_ENDED) "replay" else "play / pause",
-            "◀" to "slower", "▶" to "normal speed", "▲" to "recordings", "BACK" to "live")
+            "◀" to "slower", "▶" to "normal speed", "▲" to "recordings", "▼" to "zoom", "BACK" to "live")
         clipProgress(cam)
     }
 
@@ -492,6 +508,7 @@ class MainActivity : Activity() {
             KeyEvent.KEYCODE_DPAD_LEFT -> p.setPlaybackSpeed(if (p.playbackParameters.speed > 0.5f) 0.5f else 0.25f)
             KeyEvent.KEYCODE_DPAD_RIGHT -> p.setPlaybackSpeed(1f)
             KeyEvent.KEYCODE_DPAD_UP -> panel.open(hub, cam.name, cam.mac)
+            KeyEvent.KEYCODE_DPAD_DOWN -> { clipBar.visibility = View.GONE; zoomTo(cam, 2f); return true } // a clean picture to zoom in on
             else -> return false
         }
         clipLabel(cam)
@@ -514,7 +531,9 @@ class MainActivity : Activity() {
         panel.hideNow()
         pos.hideNow()
         gal.hideNow()
+        more.hideNow()
         hideDock()
+        zoomTo(cam, 1f)
         stopRec()
         findViewById<View>(R.id.clipBar).visibility = View.GONE
         full = null
@@ -553,7 +572,10 @@ class MainActivity : Activity() {
         // OK in full-screen live: a short press opens the recordings, holding it opens the dock
         if (ok && (okHeld || longOk)) {
             if (e.action == KeyEvent.ACTION_UP) {
-                if (okHeld && cam != null) firstTap { if (full === cam && cam.clip == null) panel.open(hub, cam.name, cam.mac) }
+                if (okHeld && cam != null) {
+                    if (zoom > 1f) zoomStep(cam) // zoomed: a short OK zooms further, a hold still opens the dock
+                    else firstTap { if (full === cam && cam.clip == null) panel.open(hub, cam.name, cam.mac) }
+                }
                 okHeld = false; longOk = false
             } else if (okHeld && e.repeatCount > 0) { okHeld = false; longOk = true; if (cam != null) showDock() }
             return true
@@ -561,6 +583,10 @@ class MainActivity : Activity() {
         if (cam != null && pos.isOpen) { // before the DOWN-only filter: a hold needs the OK release too
             if (pos.key(e)) { if (!pos.isOpen) cam.tile.requestFocus(); return true }
             return super.dispatchKeyEvent(e) // the list and the name box handle the arrows and OK
+        }
+        if (cam != null && more.isOpen) { // same: hold OK = star needs the release
+            if (more.key(e)) { if (!more.isOpen && dock.visibility != View.VISIBLE) cam.tile.requestFocus(); return true }
+            return super.dispatchKeyEvent(e)
         }
         if (cam != null && panel.isOpen && panel.key(e)) return true // hold OK = save needs the release too
         if (cam != null && gal.isOpen) { // same: hold OK = delete needs the release
@@ -576,6 +602,18 @@ class MainActivity : Activity() {
         if (cam != null && panel.isOpen) {
             if (e.keyCode == KeyEvent.KEYCODE_BACK) { panel.close(); cam.tile.requestFocus(); return true }
             return super.dispatchKeyEvent(e) // the date and the list handle the arrows and OK
+        }
+        if (cam != null && zoom > 1f) { // zoomed (live or recording): arrows move the picture, not the camera
+            when (e.keyCode) {
+                KeyEvent.KEYCODE_BACK -> zoomTo(cam, 1f)
+                KeyEvent.KEYCODE_DPAD_LEFT -> pan(cam, -1, 0)
+                KeyEvent.KEYCODE_DPAD_RIGHT -> pan(cam, 1, 0)
+                KeyEvent.KEYCODE_DPAD_UP -> pan(cam, 0, -1)
+                KeyEvent.KEYCODE_DPAD_DOWN -> pan(cam, 0, 1)
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (cam.clip != null) zoomStep(cam) else okHeld = true
+                else -> if (cam.clip != null) clipKey(cam, e.keyCode) else return super.dispatchKeyEvent(e) // Play/Pause still works
+            }
+            return true
         }
         if (cam != null) when (e.keyCode) {
             // Back: recording -> live, live -> grid
@@ -667,11 +705,12 @@ class MainActivity : Activity() {
     // ---------- dock: screenshot + record (long-press OK in full-screen live) ----------
     private val dock by lazy { findViewById<View>(R.id.dock) }
 
-    private fun showDock() {
+    private fun showDock(focus: Int = 0) {
         findViewById<TextView>(R.id.dockRec).text = if (rec == null) "Record" else "Stop"
         dockAsk(false)
+        dockFavs()
         dock.visibility = View.VISIBLE
-        findViewById<View>(R.id.dockShot).requestFocus()
+        findViewById<View>(if (focus != 0) focus else dockButtons.map { it.second }.firstOrNull { findViewById<View>(it).visibility == View.VISIBLE } ?: R.id.dockMore).requestFocus()
         val cam = full ?: return
         micLabel(null) // asked fresh each time: the Tapo app may have changed it
         bg.execute {
@@ -811,6 +850,40 @@ class MainActivity : Activity() {
         }
         if (cam === full) play(cam, hd = true) else gridPlay(cam) // play() resets lastFrame: the next 5 s start at its first frame
     }
+
+    /** Only the boss's favourite buttons show in the dock (More lists them all). */
+    private fun dockFavs() {
+        val f = more.favs()
+        dockButtons.forEach { (k, id) -> findViewById<View>(id).visibility = if (k in f) View.VISIBLE else View.GONE }
+    }
+
+    // ---------- digital zoom (boss 2026-12-03): the cameras have no zoom lens, so we enlarge the picture ----------
+    // Dock "Zoom" (live) or ▼ (recording) = 2×. Then OK = 3×, 4×, back to 1×; arrows move the picture; BACK = off.
+    // A screenshot still saves the whole picture (TextureView.getBitmap ignores the view's scale).
+    private var zoom = 1f
+
+    private fun zoomTo(cam: Cam, z: Float) {
+        val v = cam.view.videoSurfaceView ?: return
+        val old = zoom
+        zoom = z
+        v.scaleX = z
+        v.scaleY = z
+        // keep the same spot in the middle while zooming further in
+        v.translationX = panClamp(v.translationX * z / old, v.width)
+        v.translationY = panClamp(v.translationY * z / old, v.height)
+        if (z > 1f) note("Zoom ${z.toInt()}×   ·   ◀ ▲ ▼ ▶ move   ·   OK more   ·   BACK off")
+    }
+
+    private fun panClamp(t: Float, size: Int) = t.coerceIn(-(zoom - 1) * size / 2, (zoom - 1) * size / 2)
+
+    /** [right] / [down] = -1, 0 or 1. Four presses go from the middle to the edge. */
+    private fun pan(cam: Cam, right: Int, down: Int) {
+        val v = cam.view.videoSurfaceView ?: return
+        v.translationX = panClamp(v.translationX - right * (zoom - 1) * v.width / 8, v.width)
+        v.translationY = panClamp(v.translationY - down * (zoom - 1) * v.height / 8, v.height)
+    }
+
+    private fun zoomStep(cam: Cam) = zoomTo(cam, if (zoom >= 4f) 1f else zoom + 1f)
 
     private fun hideDock() {
         if (dock.visibility != View.VISIBLE) return
