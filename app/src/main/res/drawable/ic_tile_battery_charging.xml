@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <!-- a battery lying down with a bolt = charging (own drawing) -->
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="1.6" android:strokeLineJoin="round" android:pathData="M3,7.5h15v9h-15z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M19,10h2v4h-2z" />
-    <path android:fillColor="#FFB300" android:pathData="M11.5,8.5l-3.5,4h3l-1,3l3.5,-4h-3z" />
+    <!-- a GREEN battery with a bolt = charging (own drawing; boss 2026-12-03: "groen met 'n weerligstraal") -->
+    <path android:strokeColor="#66BB6A" android:strokeWidth="1.6" android:strokeLineJoin="round" android:pathData="M3,7.5h15v9h-15z" />
+    <path android:fillColor="#66BB6A" android:pathData="M19,10h2v4h-2z" />
+    <path android:fillColor="#66BB6A" android:pathData="M11.5,8.5l-3.5,4h3l-1,3l3.5,-4h-3z" />
 </vector>

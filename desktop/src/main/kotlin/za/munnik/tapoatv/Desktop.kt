@@ -503,21 +503,24 @@ private fun Tile(c: Cam, m: Modifier, scale: ContentScale, focusFrame: Color?, t
                     style = TextStyle(color = Color(0xFFBDC1C6), fontSize = 20.sp, textAlign = TextAlign.Center))
             }
         }
-        // battery cams: "96%" pill bottom-left, grid AND full screen (boss 2026-12-03); amber when low (red = events)
-        if (c.battery) c.batt.value?.let { b ->
-            Row(Modifier.align(Alignment.BottomStart).padding(8.dp).background(CARD, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource(if (b.charging) "ic_tile_battery_charging.xml" else "ic_tile_battery.xml"), null, Modifier.size(22.dp))
-                Spacer(Modifier.width(6.dp))
-                BasicText("${b.percent}%", style = TextStyle(color = if (b.low) Color(0xFFFFB300) else Color.White, fontSize = 18.sp))
-            }
-        }
         Box(Modifier.fillMaxSize().then(border))
         // grid: short tag top-right (boss 2026-11-28: "CAMERA 3" → "C3"); full screen clean; an error shows the whole name + why
-        (c.error.value?.takeIf { it != NO_PICTURE }?.let { "${c.name} — $it" } ?: tagOf(c.name).takeIf { tag })?.let { // "no picture" = the graphic
-            BasicText(it, Modifier.align(Alignment.TopEnd).padding(8.dp)
-                .background(CARD, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
-                style = TextStyle(color = Color.White, fontSize = 18.sp))
+        // battery cams: "96%" pill just LEFT of the tag (boss 2026-12-03: "langsaan die etiket"), grid AND full screen;
+        // GREEN with a bolt while charging, amber when low (red = events, yellow = stall)
+        Row(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (c.battery) c.batt.value?.let { b ->
+                Row(Modifier.background(CARD, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Image(painterResource(if (b.charging) "ic_tile_battery_charging.xml" else "ic_tile_battery.xml"), null, Modifier.size(22.dp))
+                    Spacer(Modifier.width(6.dp))
+                    BasicText("${b.percent}%", style = TextStyle(color = when { b.charging -> Color(0xFF66BB6A); b.low -> Color(0xFFFFB300); else -> Color.White }, fontSize = 18.sp))
+                }
+                Spacer(Modifier.width(6.dp))
+            }
+            (c.error.value?.takeIf { it != NO_PICTURE }?.let { "${c.name} — $it" } ?: tagOf(c.name).takeIf { tag })?.let { // "no picture" = the graphic
+                BasicText(it, Modifier.background(CARD, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+                    style = TextStyle(color = Color.White, fontSize = 18.sp))
+            }
         }
     }
 }

@@ -121,6 +121,12 @@ class MainActivity : Activity() {
         }
         findViewById<View>(R.id.dockYes).setOnClickListener { hideDock(); full?.let { reboot(it) } }
         bg.execute { trim() }
+        // the tag changes size (C3 → an error text) or shows again: keep the battery pill just left of it
+        listOf(R.id.tile0, R.id.tile1, R.id.tile2, R.id.tile3).forEach { id ->
+            findViewById<FrameLayout>(id).getChildAt(1).addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                cams.firstOrNull { it.label === v }?.let { c -> v.post { placeBattery(c) } }
+            }
+        }
         findViewById<TextView>(R.id.dockHints).text = hints("◀ ▶" to "choose", "OK" to "do it", "BACK" to "close")
         val prefs = getSharedPreferences("tapo", MODE_PRIVATE)
         val md5 = prefs.getString("md5u", null)
@@ -314,6 +320,16 @@ class MainActivity : Activity() {
         if (cam.battery && cam.player == null && cam !== full) showDown(cam, cam.checked && !seen) // asleep and not answering
     }
 
+    /** The battery pill sits just left of the tag (boss 2026-12-03: "langsaan die etiket"); no tag (full screen) = top-right. */
+    private fun placeBattery(cam: Cam) {
+        val d = resources.displayMetrics.density
+        val lp = cam.batt.layoutParams as FrameLayout.LayoutParams
+        if (cam.label.visibility == View.VISIBLE && cam.label.width == 0) { cam.label.post { placeBattery(cam) }; return } // not measured yet
+        val end = if (cam.label.visibility == View.VISIBLE) cam.label.width + (16 * d).toInt() else (10 * d).toInt() // tag margin 10dp + 6dp gap
+        // rightMargin, not marginEnd: the style's layout_margin wins over marginEnd (seen on the box). The app is left-to-right.
+        if (lp.rightMargin != end) { lp.rightMargin = end; cam.batt.layoutParams = lp }
+    }
+
     // Cameras that gave a picture or answered since the app started: "disconnected" when lost, else "not found".
     private val everOk = mutableSetOf<String>()
 
@@ -352,7 +368,8 @@ class MainActivity : Activity() {
             }.start()
             // battery cams, asleep or live: their charge on the tile (boss 2026-12-03), read every 5 min (one login, no stream)
             val now = SystemClock.uptimeMillis()
-            val due = cams.filter { it.battery && it.control != null && (it.battAt == 0L || now - it.battAt > BATTERY_EVERY_MS) }
+            // not while the start-up scan logs in to the same camera (seen: the two logins clash, "No value for start_seq" / -40210)
+            val due = if (scanning) emptyList() else cams.filter { it.battery && it.control != null && (it.battAt == 0L || now - it.battAt > BATTERY_EVERY_MS) }
             due.forEach { it.battAt = now }
             if (due.isNotEmpty()) Thread {
                 val read = due.map { c -> c to batteryOf(runCatching { c.control?.basicInfo() }.onFailure { e -> android.util.Log.w("events", "${c.name} battery read: $e") }.getOrNull()) }
@@ -367,12 +384,14 @@ class MainActivity : Activity() {
         }
     }
 
-    /** "96%" pill bottom-left with a battery (bolt = charging); amber when low. Grid and full screen. */
+    /** "96%" pill top-right, left of the tag; GREEN with a bolt while charging, amber when low. Grid and full screen. */
     private fun showBattery(cam: Cam, b: Battery) {
         cam.batt.text = "${b.percent}%"
-        cam.batt.setTextColor(if (b.low) 0xFFFFB300.toInt() else 0xFFFFFFFF.toInt()) // amber: red = events, yellow = stall
+        // boss 2026-12-03: charging = green + bolt; amber = low (red = events, yellow = stall)
+        cam.batt.setTextColor(when { b.charging -> 0xFF66BB6A.toInt(); b.low -> 0xFFFFB300.toInt(); else -> 0xFFFFFFFF.toInt() })
         cam.batt.setCompoundDrawablesRelativeWithIntrinsicBounds(if (b.charging) R.drawable.ic_tile_battery_charging else R.drawable.ic_tile_battery, 0, 0, 0)
         cam.batt.visibility = View.VISIBLE
+        placeBattery(cam)
         android.util.Log.i("events", "${cam.name} battery ${b.percent}%${if (b.charging) " charging" else ""}${if (b.low) " LOW" else ""}")
     }
 
@@ -388,6 +407,7 @@ class MainActivity : Activity() {
         cam.asleep.visibility = View.GONE // playing: no "asleep" graphic
         // short tag in the grid (boss 2026-11-28: "c1"/"c2"/"c3"); full screen stays clean; errors reuse the label
         cam.label.visibility = if (hd) View.GONE else View.VISIBLE
+        placeBattery(cam) // full screen has no tag
         // A recording: hidden + paused behind the spinner card until its first frame (and at least 2.5 s),
         // then picture, bar and playback start together (showClipBar).
         cam.view.alpha = if (clip != null) 0f else if (cam.down.visibility == View.VISIBLE) 0.2f else 1f // a retry keeps the veil

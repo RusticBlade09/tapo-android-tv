@@ -72,10 +72,10 @@
         <!-- hidden until play() gives the tile a camera name (no empty pills while scanning) -->
         <item name="android:visibility">gone</item>
     </style>
-    <!-- battery cams: charge pill bottom-left, grid AND full screen (boss 2026-12-03); clear of the date stamp (top-left),
-         the tag (top-right) and the status card (bottom-right) -->
+    <!-- battery cams: charge pill top-right, just LEFT of the tag (boss 2026-12-03: "langsaan die etiket"); grid AND full screen.
+         MainActivity.placeBattery() moves it left of the tag (marginEnd); in full screen the tag is gone. -->
     <style name="Battery" parent="Label">
-        <item name="android:layout_gravity">bottom|start</item>
+        <item name="android:layout_gravity">top|end</item>
         <item name="android:drawablePadding">6dp</item>
         <item name="android:gravity">center_vertical</item>
     </style>
