@@ -405,7 +405,10 @@ private fun findCameras(prefs: Preferences, creds: Creds, cams: MutableList<Cam>
     val liveMacs = all.map { it.third.optString("mac").uppercase() }.filter { it.isNotEmpty() }.toSet()
     val moved = known.filter { ip -> all.none { it.first == ip } && prefs.get("mac_$ip", "").uppercase() in liveMacs }.toSet()
     moved.forEach { ip -> log("$ip moved to a new IP: forgotten"); listOf("name_", "mac_", "model_").forEach { prefs.remove(it + ip) } }
-    prefs.put("cams", found.joinToString(",") { it.first })
+    // A known camera that missed this scan stays remembered, like the TV (boss 2026-12-03: C3 = battery cam, often asleep at
+    // start-up, then had no PC tile at all); only a camera seen at a new IP is forgotten.
+    val asleep = known.filter { ip -> ip !in moved && all.none { it.first == ip } && prefs.get("mac_$ip", "").isNotEmpty() }
+    prefs.put("cams", (found.map { it.first } + asleep).distinct().take(4).joinToString(","))
     found.forEach { (ip, _, info) ->
         prefs.put("name_$ip", info.optString("device_alias", ip)); prefs.put("mac_$ip", info.optString("mac"))
         prefs.put("model_$ip", info.optString("device_model"))
